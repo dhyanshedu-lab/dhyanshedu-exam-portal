@@ -1125,7 +1125,8 @@ function startClassEdit(item){
 function cancelClassEdit(){editingClassId=null;$("#class-form").reset();$("#save-class-button").textContent="+ Add class";$("#cancel-class-edit").hidden=true;showMessage("class-message","Edit cancelled.");}
 function startSubjectEdit(item){editingSubjectId=item.id;$("#subject-name").value=item.subject_name||"";$("#save-subject-button").textContent="Update subject";$("#cancel-subject-edit").hidden=false;showMessage("subject-message","Editing "+item.subject_name+".");$("#subject-form").scrollIntoView({behavior:"smooth",block:"center"});}
 function cancelSubjectEdit(){editingSubjectId=null;$("#subject-form").reset();$("#save-subject-button").textContent="+ Add subject";$("#cancel-subject-edit").hidden=true;showMessage("subject-message","Edit cancelled.");}
-let adminFeePlansCache=[];\nfunction startFeePlanEdit(p){
+let adminFeePlansCache=[];
+function startFeePlanEdit(p){
   editingFeePlanId=p.id;$("#fee-plan-country").value=p.country_code||"IN";$("#fee-plan-currency").value=p.currency_code||"INR";
   $("#fee-plan-currency-label").textContent=p.currency_code||"INR";$("#fee-plan-name").value=p.name||"";
   $("#fee-plan-amount").value=(Number(p.amount_minor_units??p.amount_paise??0)/100).toFixed(2);
@@ -1379,7 +1380,8 @@ async function loadAdminFees(){
   if(!plansBody||!accountsBody)return;
   plansBody.innerHTML='<tr><td colspan="7">Loading…</td></tr>';accountsBody.innerHTML='<tr><td colspan="8">Loading…</td></tr>';
   try{
-    const [boot,plans,accounts]=await Promise.all([api("/api/admin/fees/bootstrap"),api("/api/admin/fee-plans"),api("/api/admin/fee-accounts")]);\n    adminFeePlansCache=plans.fee_plans||[];
+    const [boot,plans,accounts]=await Promise.all([api("/api/admin/fees/bootstrap"),api("/api/admin/fee-plans"),api("/api/admin/fee-accounts")]);
+    adminFeePlansCache=plans.fee_plans||[];
     fillSelect($("#fee-account-student"),boot.students||[],x=>x.full_name+" · "+x.email,"Select approved student");
     fillSelect($("#fee-account-plan"),(boot.fee_plans||[]).filter(x=>(x.currency_code||"INR")==="INR"),x=>x.name+" · "+rupees(x.amount_minor_units??x.amount_paise),"Custom agreed INR fee");
     fillSelect($("#fee-plan-curriculum"),boot.curricula||[],x=>x.name,"Any curriculum");
