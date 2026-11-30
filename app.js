@@ -1383,7 +1383,7 @@ async function loadAdminFees(){
     const [boot,plans,accounts]=await Promise.all([api("/api/admin/fees/bootstrap"),api("/api/admin/fee-plans"),api("/api/admin/fee-accounts")]);
     adminFeePlansCache=plans.fee_plans||[];
     fillSelect($("#fee-account-student"),boot.students||[],x=>x.full_name+" · "+x.email,"Select approved student");
-    fillSelect($("#fee-account-plan"),(boot.fee_plans||[]).filter(x=>(x.currency_code||"INR")==="INR"),x=>x.name+" · "+rupees(x.amount_minor_units??x.amount_paise),"Custom agreed INR fee");
+    fillSelect($("#fee-account-plan"),(boot.fee_plans||[]).filter(x=>(x.currency_code||"INR")==="INR"&&x.public_status!=="archived"),x=>x.name+" · "+rupees(x.amount_minor_units??x.amount_paise),"Custom agreed INR fee");
     fillSelect($("#fee-plan-curriculum"),boot.curricula||[],x=>x.name,"Any curriculum");
     fillSelect($("#fee-plan-class"),boot.classes||[],x=>x.class_name,"Any class");
     fillSelect($("#fee-plan-subject"),boot.subjects||[],x=>x.subject_name,"Any subject");
