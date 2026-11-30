@@ -21,7 +21,7 @@ export async function handleFeeRequest(request,env,user,account,path,method){
     const [students,batches,plans,classes,subjects,curricula]=await Promise.all([
       env.DB.prepare("SELECT id,full_name,email FROM users WHERE role='student' AND status='approved' AND deleted_at IS NULL ORDER BY full_name").all(),
       env.DB.prepare("SELECT b.id,b.batch_name,b.batch_type,b.class_id,b.subject_id,c.class_name,s.subject_name FROM batches b LEFT JOIN classes c ON c.id=b.class_id LEFT JOIN subjects s ON s.id=b.subject_id WHERE b.status='active' ORDER BY b.batch_name").all(),
-      env.DB.prepare("SELECT id,name,amount_paise,billing_frequency,public_status FROM fee_plans WHERE is_active=1 ORDER BY name").all(),
+      env.DB.prepare("SELECT id,name,amount_paise,amount_minor_units,currency_code,country_code,billing_frequency,public_status,class_count,class_duration_minutes,one_to_one_premium_percent FROM fee_plans WHERE is_active=1 ORDER BY country_code,name").all(),
       env.DB.prepare("SELECT id,class_name FROM classes WHERE status='active' ORDER BY class_name").all(),
       env.DB.prepare("SELECT id,subject_name FROM subjects WHERE status='active' ORDER BY subject_name").all(),
       env.DB.prepare("SELECT id,name FROM curricula WHERE status='active' ORDER BY name").all()
@@ -33,16 +33,42 @@ export async function handleFeeRequest(request,env,user,account,path,method){
     return json({success:true,fee_plans:rows.results||[]},200,request);
   }
   if(path==="/api/admin/fee-plans"&&method==="POST"&&admin){
-    const b=await request.json().catch(()=>({})),name=clean(b.name,160),description=clean(b.description,2000)||null,amount=Number(b.amount_paise),frequency=clean(b.billing_frequency,20)||"one_time",scope=clean(b.pricing_scope,20)||"general";
-    if(!name||!money(amount)||!["one_time","monthly","quarterly","term","annual"].includes(frequency)||!["general","curriculum","class","subject","batch"].includes(scope))return fail("Enter a plan name, positive amount and valid billing frequency/scope.",400,request);
+    const b=await request.json().catch(()=>({})),name=clean(b.name,160),description=clean(b.description,2000)||null;
+    const amount=Number(b.amount_minor_units??b.amount_paise),frequency=clean(b.billing_frequency,20)||"one_time",scope=clean(b.pricing_scope,20)||"general";
+    const country=clean(b.country_code,8).toUpperCase()||"IN",currency=clean(b.currency_code,3).toUpperCase()||"INR";
+    const classCount=Number(b.class_count??(frequency==="monthly"?12:1)),duration=Number(b.class_duration_minutes??60),premium=Number(b.one_to_one_premium_percent??30),programme=clean(b.programme_code,48)||null;
+    if(!name||!money(amount)||!["IN","AE","GB","AU","US","OTHER"].includes(country)||!/^[A-Z]{3}$/.test(currency)||!["one_time","monthly","quarterly","term","annual"].includes(frequency)||!["general","curriculum","class","subject","batch"].includes(scope)||!Number.isSafeInteger(classCount)||classCount<1||classCount>200||!Number.isSafeInteger(duration)||duration<15||duration>240||!Number.isFinite(premium)||premium<0||premium>200)return fail("Enter a valid plan name, amount, country, ISO currency, billing frequency and class details.",400,request);
     if((scope==="curriculum"&&!b.curriculum_id)||(scope==="class"&&!b.class_id)||(scope==="subject"&&!b.subject_id)||(scope==="batch"&&!b.batch_id))return fail("Select the matching curriculum, class, subject or batch for this pricing scope.",400,request);
     const idValue=id();
     try{
-      await env.DB.prepare("INSERT INTO fee_plans(id,plan_name,name,description,amount_paise,billing_period,billing_frequency,is_active,pricing_scope,batch_type,curriculum_id,class_id,subject_id,batch_id,effective_from,effective_to,public_status,inclusions,terms,discount_type,discount_value) VALUES(?,?,?,?,?,?,?,1,?,?,?,?,?,?,?,?, 'draft',?,?,?,?)")
-        .bind(idValue,name,name,description,amount,frequency,frequency,scope,clean(b.batch_type,20)||null,clean(b.curriculum_id,80)||null,clean(b.class_id,80)||null,clean(b.subject_id,80)||null,clean(b.batch_id,80)||null,clean(b.effective_from,20)||null,clean(b.effective_to,20)||null,clean(b.inclusions,3000)||null,clean(b.terms,3000)||null,clean(b.discount_type,20)||null,b.discount_value==null||b.discount_value===""?null:Number(b.discount_value)).run();
-      await audit(env,user.id,"fee_plan_created","fee_plan",idValue,{name,amount_paise:amount,pricing_scope:scope,public_status:"draft"}).run();
-    }catch(e){return fail("Could not save fee plan. Check selected class, subject, batch and migration status. "+e.message,400,request);}
+      await env.DB.prepare("INSERT INTO fee_plans(id,plan_name,name,description,amount_paise,billing_period,billing_frequency,is_active,pricing_scope,batch_type,curriculum_id,class_id,subject_id,batch_id,effective_from,effective_to,public_status,inclusions,terms,discount_type,discount_value,country_code,currency_code,amount_minor_units,class_count,class_duration_minutes,one_to_one_premium_percent,programme_code) VALUES(?,?,?,?,?,?,?,1,?,?,?,?,?,?,?,?, 'draft',?,?,?,?,?,?,?,?,?,?,?)")
+        .bind(idValue,name,name,description,amount,frequency,frequency,scope,clean(b.batch_type,20)||null,clean(b.curriculum_id,80)||null,clean(b.class_id,80)||null,clean(b.subject_id,80)||null,clean(b.batch_id,80)||null,clean(b.effective_from,20)||null,clean(b.effective_to,20)||null,clean(b.inclusions,3000)||null,clean(b.terms,3000)||null,clean(b.discount_type,20)||null,b.discount_value==null||b.discount_value===""?null:Number(b.discount_value),country,currency,amount,classCount,duration,premium,programme).run();
+      await audit(env,user.id,"fee_plan_created","fee_plan",idValue,{name,amount_minor_units:amount,currency_code:currency,country_code:country,pricing_scope:scope,public_status:"draft"}).run();
+    }catch(e){return fail("Could not save fee plan. Check selected class, subject, batch and global fee migration status. "+e.message,400,request);}
     return json({success:true,id:idValue,public_status:"draft"},201,request);
+  }
+  const planEdit=path.match(/^\\/api\\/admin\\/fee-plans\\/([0-9a-f-]+)$/i);
+  if(planEdit&&method==="PATCH"&&admin){
+    const b=await request.json().catch(()=>({})),existing=await env.DB.prepare("SELECT * FROM fee_plans WHERE id=?").bind(planEdit[1]).first();
+    if(!existing)return fail("Fee plan not found.",404,request);
+    const name=clean(b.name,160)||existing.name,description=clean(b.description,2000)||null,amount=Number(b.amount_minor_units??b.amount_paise);
+    const frequency=clean(b.billing_frequency,20)||existing.billing_frequency||"one_time",scope=clean(b.pricing_scope,20)||existing.pricing_scope||"general";
+    const country=clean(b.country_code,8).toUpperCase()||existing.country_code||"IN",currency=clean(b.currency_code,3).toUpperCase()||existing.currency_code||"INR";
+    const classCount=Number(b.class_count??existing.class_count??1),duration=Number(b.class_duration_minutes??existing.class_duration_minutes??60),premium=Number(b.one_to_one_premium_percent??existing.one_to_one_premium_percent??30),programme=clean(b.programme_code,48)||null;
+    if(!money(amount)||!["IN","AE","GB","AU","US","OTHER"].includes(country)||!/^[A-Z]{3}$/.test(currency)||!["one_time","monthly","quarterly","term","annual"].includes(frequency)||!["general","curriculum","class","subject","batch"].includes(scope)||!Number.isSafeInteger(classCount)||classCount<1||classCount>200||!Number.isSafeInteger(duration)||duration<15||duration>240||!Number.isFinite(premium)||premium<0||premium>200)return fail("Enter valid fee plan details.",400,request);
+    if((scope==="curriculum"&&!b.curriculum_id)||(scope==="class"&&!b.class_id)||(scope==="subject"&&!b.subject_id)||(scope==="batch"&&!b.batch_id))return fail("Select the matching curriculum, class, subject or batch for this pricing scope.",400,request);
+    const targetId=existing.public_status==="draft"?existing.id:id(),revision=targetId!==existing.id;
+    try{
+      if(revision){
+        await env.DB.prepare("INSERT INTO fee_plans(id,plan_name,name,description,amount_paise,billing_period,billing_frequency,is_active,pricing_scope,batch_type,curriculum_id,class_id,subject_id,batch_id,effective_from,effective_to,public_status,inclusions,terms,discount_type,discount_value,country_code,currency_code,amount_minor_units,class_count,class_duration_minutes,one_to_one_premium_percent,programme_code) VALUES(?,?,?,?,?,?,?,1,?,?,?,?,?,?,?,?, 'draft',?,?,?,?,?,?,?,?,?,?,?)")
+          .bind(targetId,name,name,description,amount,frequency,frequency,scope,clean(b.batch_type,20)||null,clean(b.curriculum_id,80)||null,clean(b.class_id,80)||null,clean(b.subject_id,80)||null,clean(b.batch_id,80)||null,clean(b.effective_from,20)||null,clean(b.effective_to,20)||null,clean(b.inclusions,3000)||null,clean(b.terms,3000)||null,clean(b.discount_type,20)||null,b.discount_value==null||b.discount_value===""?null:Number(b.discount_value),country,currency,amount,classCount,duration,premium,programme).run();
+      }else{
+        await env.DB.prepare("UPDATE fee_plans SET plan_name=?,name=?,description=?,amount_paise=?,billing_period=?,billing_frequency=?,pricing_scope=?,batch_type=?,curriculum_id=?,class_id=?,subject_id=?,batch_id=?,effective_from=?,effective_to=?,inclusions=?,terms=?,discount_type=?,discount_value=?,country_code=?,currency_code=?,amount_minor_units=?,class_count=?,class_duration_minutes=?,one_to_one_premium_percent=?,programme_code=? WHERE id=?")
+          .bind(name,name,description,amount,frequency,frequency,scope,clean(b.batch_type,20)||null,clean(b.curriculum_id,80)||null,clean(b.class_id,80)||null,clean(b.subject_id,80)||null,clean(b.batch_id,80)||null,clean(b.effective_from,20)||null,clean(b.effective_to,20)||null,clean(b.inclusions,3000)||null,clean(b.terms,3000)||null,clean(b.discount_type,20)||null,b.discount_value==null||b.discount_value===""?null:Number(b.discount_value),country,currency,amount,classCount,duration,premium,programme,existing.id).run();
+      }
+      await audit(env,user.id,revision?"fee_plan_revision_created":"fee_plan_updated","fee_plan",targetId,{name,amount_minor_units:amount,currency_code:currency,country_code:country,revision}).run();
+    }catch(e){return fail("Could not update fee plan. "+e.message,400,request);}
+    return json({success:true,id:targetId,revision,public_status:"draft"},200,request);
   }
   const planStatus=path.match(/^\/api\/admin\/fee-plans\/([0-9a-f-]+)\/status$/i);
   if(planStatus&&method==="PATCH"&&admin){
