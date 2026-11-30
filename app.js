@@ -1389,7 +1389,32 @@ async function loadAdminFees(){
     fillSelect($("#fee-plan-subject"),boot.subjects||[],x=>x.subject_name,"Any subject");
     fillSelect($("#fee-plan-batch"),boot.batches||[],x=>x.batch_name,"Any batch");
     plansBody.replaceChildren();
-    (plans.fee_plans||[]).forEach(p=>{
+    const countryOrder={IN:0,AE:1,GB:2,AU:3,US:4,OTHER:5};
+    const programmeOrder=p=>{
+      const code=String(p.programme_code||"").toLowerCase().replace(/[^a-z0-9]+/g," ");
+      const name=String(p.name||"").toLowerCase().replace(/[^a-z0-9]+/g," ");
+      const value=code+" "+name;
+      if(/foundation|grade[s]? 4 5|class 4 5|4 5/.test(value))return 0;
+      if(/middle|grade[s]? 6 8|class 6 8|6 8/.test(value))return 1;
+      if(/senior|grade[s]? 11 12|class 11 12|11 12/.test(value))return 3;
+      if(/secondary|grade[s]? 9 10|class 9 10|9 10/.test(value))return 2;
+      if(/jee/.test(value))return 4;
+      return 99;
+    };
+    const sortedFeePlans=[...(plans.fee_plans||[])].sort((a,b)=>{
+      const monthlyA=a.billing_frequency==="monthly"?0:1,monthlyB=b.billing_frequency==="monthly"?0:1;
+      if(monthlyA!==monthlyB)return monthlyA-monthlyB;
+      if(monthlyA===0){
+        const country=(countryOrder[a.country_code]??99)-(countryOrder[b.country_code]??99);
+        if(country)return country;
+        const programme=programmeOrder(a)-programmeOrder(b);
+        if(programme)return programme;
+        const format=(a.batch_type==="group"?0:a.batch_type==="one_to_one"?1:2)-(b.batch_type==="group"?0:b.batch_type==="one_to_one"?1:2);
+        if(format)return format;
+      }
+      return String(a.name||"").localeCompare(String(b.name||""));
+    });
+    sortedFeePlans.forEach(p=>{
       const frequencyLabel = p.billing_frequency === "monthly" ? (p.class_count||12)+" classes × "+(p.class_duration_minutes||60)+" min / month" : (p.billing_frequency === "one_time" && p.batch_type ? "Per "+(p.class_duration_minutes||60)+"-min session" : p.billing_frequency);
       const currency=p.currency_code||"INR",amount=Number((p.amount_minor_units??p.amount_paise) || 0)/100;
       const amountLabel=new Intl.NumberFormat("en",{style:"currency",currency,maximumFractionDigits:2}).format(amount);
