@@ -1126,8 +1126,12 @@ function cancelClassEdit(){editingClassId=null;$("#class-form").reset();$("#save
 function startSubjectEdit(item){editingSubjectId=item.id;$("#subject-name").value=item.subject_name||"";$("#save-subject-button").textContent="Update subject";$("#cancel-subject-edit").hidden=false;showMessage("subject-message","Editing "+item.subject_name+".");$("#subject-form").scrollIntoView({behavior:"smooth",block:"center"});}
 function cancelSubjectEdit(){editingSubjectId=null;$("#subject-form").reset();$("#save-subject-button").textContent="+ Add subject";$("#cancel-subject-edit").hidden=true;showMessage("subject-message","Edit cancelled.");}
 function startFeePlanEdit(p){
-  editingFeePlanId=p.id;$("#fee-plan-name").value=p.name||"";$("#fee-plan-amount").value=(Number(p.amount_paise||0)/100).toFixed(2);
-  $("#fee-plan-frequency").value=p.billing_frequency||"one_time";$("#fee-plan-scope").value=p.pricing_scope||"general";
+  editingFeePlanId=p.id;$("#fee-plan-country").value=p.country_code||"IN";$("#fee-plan-currency").value=p.currency_code||"INR";
+  $("#fee-plan-currency-label").textContent=p.currency_code||"INR";$("#fee-plan-name").value=p.name||"";
+  $("#fee-plan-amount").value=(Number(p.amount_minor_units??p.amount_paise??0)/100).toFixed(2);
+  $("#fee-plan-frequency").value=p.billing_frequency||"one_time";$("#fee-plan-class-count").value=p.class_count||1;
+  $("#fee-plan-duration").value=p.class_duration_minutes||60;$("#fee-plan-premium").value=p.one_to_one_premium_percent??30;
+  $("#fee-plan-programme").value=p.programme_code||"";$("#fee-plan-scope").value=p.pricing_scope||"general";
   $("#fee-plan-batch-type").value=p.batch_type||"";$("#fee-plan-curriculum").value=p.curriculum_id||"";
   $("#fee-plan-class").value=p.class_id||"";$("#fee-plan-subject").value=p.subject_id||"";$("#fee-plan-batch").value=p.batch_id||"";
   $("#fee-plan-effective-from").value=p.effective_from||"";$("#fee-plan-effective-to").value=p.effective_to||"";
@@ -1377,15 +1381,18 @@ async function loadAdminFees(){
   try{
     const [boot,plans,accounts]=await Promise.all([api("/api/admin/fees/bootstrap"),api("/api/admin/fee-plans"),api("/api/admin/fee-accounts")]);
     fillSelect($("#fee-account-student"),boot.students||[],x=>x.full_name+" · "+x.email,"Select approved student");
-    fillSelect($("#fee-account-plan"),boot.fee_plans||[],x=>x.name+" · "+rupees(x.amount_paise),"Custom agreed fee");
+    fillSelect($("#fee-account-plan"),(boot.fee_plans||[]).filter(x=>(x.currency_code||"INR")==="INR"),x=>x.name+" · "+rupees(x.amount_minor_units??x.amount_paise),"Custom agreed INR fee");
     fillSelect($("#fee-plan-curriculum"),boot.curricula||[],x=>x.name,"Any curriculum");
     fillSelect($("#fee-plan-class"),boot.classes||[],x=>x.class_name,"Any class");
     fillSelect($("#fee-plan-subject"),boot.subjects||[],x=>x.subject_name,"Any subject");
     fillSelect($("#fee-plan-batch"),boot.batches||[],x=>x.batch_name,"Any batch");
     plansBody.replaceChildren();
     (plans.fee_plans||[]).forEach(p=>{
-      const frequencyLabel = p.billing_frequency === "one_time" && p.batch_type ? "Per 60-min session" : p.billing_frequency;
-      const tr=plansBody.insertRow();[p.name,p.pricing_scope,frequencyLabel,rupees(p.amount_paise),[p.effective_from,p.effective_to].filter(Boolean).join(" – ")||"—",p.public_status].forEach(v=>addCell(tr,v));
+      const frequencyLabel = p.billing_frequency === "monthly" ? (p.class_count||12)+" classes × "+(p.class_duration_minutes||60)+" min / month" : (p.billing_frequency === "one_time" && p.batch_type ? "Per "+(p.class_duration_minutes||60)+"-min session" : p.billing_frequency);
+      const currency=p.currency_code||"INR",amount=Number(p.amount_minor_units??p.amount_paise||0)/100;
+      const amountLabel=new Intl.NumberFormat("en",{style:"currency",currency,maximumFractionDigits:2}).format(amount);
+      const countryNames={IN:"India",AE:"UAE",GB:"UK",AU:"Australia",US:"USA",OTHER:"Other"};
+      const tr=plansBody.insertRow();[p.name,(countryNames[p.country_code]||p.country_code||"India")+" · "+(p.pricing_scope||"general"),frequencyLabel,amountLabel,[p.effective_from,p.effective_to].filter(Boolean).join(" – ")||"—",p.public_status].forEach(v=>addCell(tr,v));
       const action=tr.insertCell();
       const edit=document.createElement("button");edit.className="btn btn-secondary btn-small";edit.textContent="Edit";edit.addEventListener("click",()=>startFeePlanEdit(p));action.append(edit);
       const sel=document.createElement("select");sel.className="status-select";
@@ -2004,7 +2011,8 @@ document.addEventListener("submit",async e=>{
   }
   if(e.target.id==="fee-plan-form"){
     e.preventDefault();const f=e.target,msg=$("#fee-plan-message"),wasEditing=Boolean(editingFeePlanId);msg.textContent=wasEditing?"Updating fee plan…":"Saving draft…";
-    const payload={name:$("#fee-plan-name").value.trim(),amount_paise:Math.round(Number($("#fee-plan-amount").value)*100),billing_frequency:$("#fee-plan-frequency").value,pricing_scope:$("#fee-plan-scope").value,batch_type:$("#fee-plan-batch-type").value||null,curriculum_id:$("#fee-plan-curriculum").value||null,class_id:$("#fee-plan-class").value||null,subject_id:$("#fee-plan-subject").value||null,batch_id:$("#fee-plan-batch").value||null,effective_from:$("#fee-plan-effective-from").value||null,effective_to:$("#fee-plan-effective-to").value||null,description:$("#fee-plan-description").value,inclusions:$("#fee-plan-inclusions").value,terms:$("#fee-plan-terms").value};
+    const amountMinor=Math.round(Number($("#fee-plan-amount").value)*100);
+    const payload={name:$("#fee-plan-name").value.trim(),amount_minor_units:amountMinor,amount_paise:amountMinor,country_code:$("#fee-plan-country").value,currency_code:$("#fee-plan-currency").value,billing_frequency:$("#fee-plan-frequency").value,class_count:Number($("#fee-plan-class-count").value),class_duration_minutes:Number($("#fee-plan-duration").value),one_to_one_premium_percent:Number($("#fee-plan-premium").value),programme_code:$("#fee-plan-programme").value.trim()||null,pricing_scope:$("#fee-plan-scope").value,batch_type:$("#fee-plan-batch-type").value||null,curriculum_id:$("#fee-plan-curriculum").value||null,class_id:$("#fee-plan-class").value||null,subject_id:$("#fee-plan-subject").value||null,batch_id:$("#fee-plan-batch").value||null,effective_from:$("#fee-plan-effective-from").value||null,effective_to:$("#fee-plan-effective-to").value||null,description:$("#fee-plan-description").value,inclusions:$("#fee-plan-inclusions").value,terms:$("#fee-plan-terms").value};
     try{
       const result=wasEditing?await api("/api/admin/fee-plans/"+encodeURIComponent(editingFeePlanId),{method:"PATCH",body:JSON.stringify(payload)}):await api("/api/admin/fee-plans",{method:"POST",body:JSON.stringify(payload)});
       editingFeePlanId=null;f.reset();$("#fee-plan-submit").textContent="Save draft plan";$("#cancel-fee-plan-edit").hidden=true;
@@ -2022,6 +2030,13 @@ document.addEventListener("submit",async e=>{
   }
 });
 document.addEventListener("change",e=>{
+  if(e.target.id==="fee-plan-country"){
+    const currencies={IN:"INR",AE:"AED",GB:"GBP",AU:"AUD",US:"USD",OTHER:"USD"};
+    $("#fee-plan-currency").value=currencies[e.target.value]||"USD";
+    $("#fee-plan-currency-label").textContent=$("#fee-plan-currency").value;
+    $("#fee-plan-duration").value=e.target.value==="AU"?50:60;
+  }
+  if(e.target.id==="fee-plan-currency")$("#fee-plan-currency-label").textContent=e.target.value;
   if(e.target.id==="fee-account-plan"&&e.target.value){const p=Array.from(e.target.options).find(x=>x.value===e.target.value);if(p){const match=p.textContent.match(/·\s*₹([\d,]+(?:\.\d{2})?)/);if(match){const v=Number(match[1].replace(/,/g,""));$("#fee-account-original").value=v.toFixed(2);$("#fee-account-total").value=v.toFixed(2);}$("#fee-account-description").value=p.textContent.split(" · ")[0];}}
   if(["fee-account-original","fee-account-discount","fee-account-scholarship"].includes(e.target.id)){const o=Number($("#fee-account-original").value||0),d=Number($("#fee-account-discount").value||0),s=Number($("#fee-account-scholarship").value||0);$("#fee-account-total").value=Math.max(0,o-d-s).toFixed(2);}
 });
