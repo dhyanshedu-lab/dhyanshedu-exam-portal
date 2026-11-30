@@ -1125,7 +1125,7 @@ function startClassEdit(item){
 function cancelClassEdit(){editingClassId=null;$("#class-form").reset();$("#save-class-button").textContent="+ Add class";$("#cancel-class-edit").hidden=true;showMessage("class-message","Edit cancelled.");}
 function startSubjectEdit(item){editingSubjectId=item.id;$("#subject-name").value=item.subject_name||"";$("#save-subject-button").textContent="Update subject";$("#cancel-subject-edit").hidden=false;showMessage("subject-message","Editing "+item.subject_name+".");$("#subject-form").scrollIntoView({behavior:"smooth",block:"center"});}
 function cancelSubjectEdit(){editingSubjectId=null;$("#subject-form").reset();$("#save-subject-button").textContent="+ Add subject";$("#cancel-subject-edit").hidden=true;showMessage("subject-message","Edit cancelled.");}
-function startFeePlanEdit(p){
+let adminFeePlansCache=[];\nfunction startFeePlanEdit(p){
   editingFeePlanId=p.id;$("#fee-plan-country").value=p.country_code||"IN";$("#fee-plan-currency").value=p.currency_code||"INR";
   $("#fee-plan-currency-label").textContent=p.currency_code||"INR";$("#fee-plan-name").value=p.name||"";
   $("#fee-plan-amount").value=(Number(p.amount_minor_units??p.amount_paise??0)/100).toFixed(2);
@@ -1379,7 +1379,7 @@ async function loadAdminFees(){
   if(!plansBody||!accountsBody)return;
   plansBody.innerHTML='<tr><td colspan="7">Loading…</td></tr>';accountsBody.innerHTML='<tr><td colspan="8">Loading…</td></tr>';
   try{
-    const [boot,plans,accounts]=await Promise.all([api("/api/admin/fees/bootstrap"),api("/api/admin/fee-plans"),api("/api/admin/fee-accounts")]);
+    const [boot,plans,accounts]=await Promise.all([api("/api/admin/fees/bootstrap"),api("/api/admin/fee-plans"),api("/api/admin/fee-accounts")]);\n    adminFeePlansCache=plans.fee_plans||[];
     fillSelect($("#fee-account-student"),boot.students||[],x=>x.full_name+" · "+x.email,"Select approved student");
     fillSelect($("#fee-account-plan"),(boot.fee_plans||[]).filter(x=>(x.currency_code||"INR")==="INR"),x=>x.name+" · "+rupees(x.amount_minor_units??x.amount_paise),"Custom agreed INR fee");
     fillSelect($("#fee-plan-curriculum"),boot.curricula||[],x=>x.name,"Any curriculum");
@@ -2040,5 +2040,18 @@ document.addEventListener("change",e=>{
   if(e.target.id==="fee-account-plan"&&e.target.value){const p=Array.from(e.target.options).find(x=>x.value===e.target.value);if(p){const match=p.textContent.match(/·\s*₹([\d,]+(?:\.\d{2})?)/);if(match){const v=Number(match[1].replace(/,/g,""));$("#fee-account-original").value=v.toFixed(2);$("#fee-account-total").value=v.toFixed(2);}$("#fee-account-description").value=p.textContent.split(" · ")[0];}}
   if(["fee-account-original","fee-account-discount","fee-account-scholarship"].includes(e.target.id)){const o=Number($("#fee-account-original").value||0),d=Number($("#fee-account-discount").value||0),s=Number($("#fee-account-scholarship").value||0);$("#fee-account-total").value=Math.max(0,o-d-s).toFixed(2);}
 });
-document.addEventListener("click",e=>{if(e.target.id==="refresh-fees")loadAdminFees();});
+document.addEventListener("click",e=>{
+  if(e.target.id==="fee-plan-calculate-one-to-one"){
+    const country=$("#fee-plan-country").value,programme=$("#fee-plan-programme").value.trim(),currency=$("#fee-plan-currency").value;
+    const premium=Number($("#fee-plan-premium").value||30);
+    const group=adminFeePlansCache.find(p=>p.country_code===country&&p.programme_code===programme&&p.batch_type==="group"&&p.currency_code===currency&&p.billing_frequency===$("#fee-plan-frequency").value&&p.public_status!=="archived");
+    if(!group){$("#fee-plan-message").textContent="Save or publish the matching small-group plan first, using the same country, programme code and currency.";return;}
+    const groupAmount=Number(group.amount_minor_units??group.amount_paise)/100;
+    const rounded=Math.round(groupAmount*(1+premium/100));
+    $("#fee-plan-batch-type").value="one_to_one";
+    $("#fee-plan-amount").value=rounded.toFixed(0);
+    $("#fee-plan-message").textContent="Suggested one-to-one package: "+new Intl.NumberFormat("en",{style:"currency",currency,maximumFractionDigits:0}).format(rounded)+" ("+premium+"% above the group package, rounded). Review before saving.";
+  }
+  if(e.target.id==="refresh-fees")loadAdminFees();
+});
 document.addEventListener("click",e=>{if(e.target.id==="refresh-teacher-leaves")loadAdminTeacherLeaves();});
