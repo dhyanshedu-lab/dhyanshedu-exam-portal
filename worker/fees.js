@@ -47,7 +47,7 @@ export async function handleFeeRequest(request,env,user,account,path,method){
     }catch(e){return fail("Could not save fee plan. Check selected class, subject, batch and global fee migration status. "+e.message,400,request);}
     return json({success:true,id:idValue,public_status:"draft"},201,request);
   }
-  const planEdit=path.match(/^\\/api\\/admin\\/fee-plans\\/([0-9a-f-]+)$/i);
+  const planEdit=path.match(/^\/api\/admin\/fee-plans\/([0-9a-f-]+)$/i);
   if(planEdit&&method==="PATCH"&&admin){
     const b=await request.json().catch(()=>({})),existing=await env.DB.prepare("SELECT * FROM fee_plans WHERE id=?").bind(planEdit[1]).first();
     if(!existing)return fail("Fee plan not found.",404,request);
