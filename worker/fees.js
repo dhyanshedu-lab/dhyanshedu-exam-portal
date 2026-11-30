@@ -70,7 +70,7 @@ export async function handleFeeRequest(request,env,user,account,path,method){
     }catch(e){return fail("Could not update fee plan. "+e.message,400,request);}
     return json({success:true,id:targetId,revision,public_status:"draft"},200,request);
   }
-  const planStatus=path.match(/^\/api\/admin\/fee-plans\/([0-9a-f-]+)\/status$/i);
+    const planStatus=path.match(/^\/api\/admin\/fee-plans\/([0-9a-f-]+)\/status$/i);
   if(planStatus&&method==="PATCH"&&admin){
     const b=await request.json().catch(()=>({})),status=clean(b.status,20);
     if(!["draft","published","archived"].includes(status))return fail("Invalid fee plan status.",400,request);
@@ -122,6 +122,42 @@ export async function handleFeeRequest(request,env,user,account,path,method){
     return json({success:true},201,request);
   }
 
+  if(path==="/api/student/refund-requests"&&method==="GET"&&student){
+    const q=await env.DB.prepare("SELECT rr.id,rr.fee_account_id,rr.requested_amount_paise,rr.reason,rr.status,rr.admin_notes,rr.requested_at,rr.reviewed_at,rr.refunded_at,rr.refund_method,rr.refund_reference,fa.description FROM refund_requests rr JOIN student_fee_accounts fa ON fa.id=rr.fee_account_id WHERE rr.student_id=? ORDER BY rr.requested_at DESC").bind(user.id).all();
+    return json({success:true,refund_requests:q.results||[]},200,request);
+  }
+  if(path==="/api/student/refund-requests"&&method==="POST"&&student){
+    const b=await request.json().catch(()=>({})),accountId=clean(b.fee_account_id,80),reason=clean(b.reason,1000);
+    if(!accountId||!reason)return fail("Select a fee account and enter a refund reason.",400,request);
+    const fa=await env.DB.prepare("SELECT id,student_id,description FROM student_fee_accounts WHERE id=? AND student_id=?").bind(accountId,user.id).first();
+    if(!fa)return fail("Fee account not found.",404,request);
+    const paid=await env.DB.prepare("SELECT COALESCE(SUM(amount_paise),0) total FROM fee_transactions WHERE fee_account_id=? AND student_id=? AND status='recorded'").bind(accountId,user.id).first();
+    const amount=Number(paid?.total||0);if(amount<=0)return fail("There are no recorded payments to refund on this fee account.",409,request);
+    const existing=await env.DB.prepare("SELECT id,status FROM refund_requests WHERE fee_account_id=? ORDER BY requested_at DESC LIMIT 1").bind(accountId).first();
+    if(existing&&["pending","approved","refunded"].includes(existing.status))return fail(existing.status==="refunded"?"A refund has already been completed for this fee account.":"A refund request is already being processed for this fee account.",409,request);
+    const requestId=id();
+    await env.DB.batch([env.DB.prepare("INSERT INTO refund_requests(id,fee_account_id,student_id,requested_amount_paise,reason,status) VALUES(?,?,?,?,?,'pending')").bind(requestId,accountId,user.id,amount,reason),audit(env,user.id,"refund_requested","refund_request",requestId,{fee_account_id:accountId,requested_amount_paise:amount,policy:"full_paid_amount_no_deduction"})]);
+    return json({success:true,id:requestId,requested_amount_paise:amount,status:"pending"},201,request);
+  }
+  if(path==="/api/admin/refund-requests"&&method==="GET"&&admin){
+    const q=await env.DB.prepare("SELECT rr.*,u.full_name student_name,u.email,fa.description FROM refund_requests rr JOIN users u ON u.id=rr.student_id JOIN student_fee_accounts fa ON fa.id=rr.fee_account_id ORDER BY CASE rr.status WHEN 'pending' THEN 0 WHEN 'approved' THEN 1 ELSE 2 END,rr.requested_at DESC LIMIT 500").all();
+    return json({success:true,refund_requests:q.results||[]},200,request);
+  }
+  const refundMatch=path.match(/^\/api\/admin\/refund-requests\/([0-9a-f-]+)$/i);
+  if(refundMatch&&method==="PATCH"&&admin){
+    const b=await request.json().catch(()=>({})),status=clean(b.status,20),notes=clean(b.admin_notes,1000)||null;
+    if(!["approved","rejected","refunded"].includes(status))return fail("Choose approved, rejected or refunded.",400,request);
+    const old=await env.DB.prepare("SELECT * FROM refund_requests WHERE id=?").bind(refundMatch[1]).first();if(!old)return fail("Refund request not found.",404,request);
+    if((status==="approved"||status==="rejected")&&old.status!=="pending")return fail("Only pending requests can be approved or rejected.",409,request);
+    if(status==="refunded"&&old.status!=="approved")return fail("Approve the request before recording the refund.",409,request);
+    const methodName=clean(b.refund_method,24),reference=clean(b.refund_reference,160);
+    if(status==="refunded"&&(!["bank_transfer","upi","cash","other"].includes(methodName)||!reference))return fail("Record a supported refund method and transaction/reference number.",400,request);
+    const statements=[env.DB.prepare("UPDATE refund_requests SET status=?,admin_notes=?,reviewed_by=?,reviewed_at=datetime('now'),refunded_at=CASE WHEN ?='refunded' THEN datetime('now') ELSE refunded_at END,refund_method=CASE WHEN ?='refunded' THEN ? ELSE refund_method END,refund_reference=CASE WHEN ?='refunded' THEN ? ELSE refund_reference END WHERE id=?").bind(status,notes,user.id,status,status,methodName,status,reference,old.id),audit(env,user.id,"refund_"+status,"refund_request",old.id,{fee_account_id:old.fee_account_id,amount_paise:old.requested_amount_paise,refund_method:status==="refunded"?methodName:null,refund_reference:status==="refunded"?reference:null,admin_notes:notes})];
+    const message=status==="approved"?"Your full refund request has been approved. DhyanshEdu will process the payment manually.":status==="rejected"?"Your refund request was not approved. Please contact DhyanshEdu for details.":"Your refund has been recorded as paid. Amount: ₹"+(Number(old.requested_amount_paise)/100).toFixed(2)+".";
+    statements.push(env.DB.prepare("INSERT INTO notifications(id,user_id,title,message,notification_type) VALUES(?,?,?,?,?)").bind(id(),old.student_id,"Refund update",message,"fee_refund"));
+    if(status==="refunded")statements.push(env.DB.prepare("UPDATE student_fee_accounts SET status='refunded' WHERE id=?").bind(old.fee_account_id));
+    await env.DB.batch(statements);return json({success:true,status},200,request);
+  }
   const receiptMatch=path.match(/^\/api\/fee-receipts\/([0-9a-f-]+)$/i);
   if(receiptMatch&&method==="GET"&&(admin||student)){
     const receipt=await env.DB.prepare("SELECT fr.receipt_number,fr.issued_at,ft.amount_paise,ft.payment_method,ft.transaction_reference,fa.description,fa.amount_due_paise,u.full_name,u.email FROM fee_receipts fr JOIN fee_transactions ft ON ft.id=fr.transaction_id JOIN student_fee_accounts fa ON fa.id=ft.fee_account_id JOIN users u ON u.id=ft.student_id WHERE fr.id=? AND ft.status='recorded' AND (?='admin' OR ft.student_id=?)").bind(receiptMatch[1],account.role,user.id).first();
