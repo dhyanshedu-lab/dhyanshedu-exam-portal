@@ -1389,7 +1389,7 @@ async function loadAdminFees(){
     plansBody.replaceChildren();
     (plans.fee_plans||[]).forEach(p=>{
       const frequencyLabel = p.billing_frequency === "monthly" ? (p.class_count||12)+" classes × "+(p.class_duration_minutes||60)+" min / month" : (p.billing_frequency === "one_time" && p.batch_type ? "Per "+(p.class_duration_minutes||60)+"-min session" : p.billing_frequency);
-      const currency=p.currency_code||"INR",amount=Number(p.amount_minor_units??p.amount_paise||0)/100;
+      const currency=p.currency_code||"INR",amount=Number((p.amount_minor_units??p.amount_paise) || 0)/100;
       const amountLabel=new Intl.NumberFormat("en",{style:"currency",currency,maximumFractionDigits:2}).format(amount);
       const countryNames={IN:"India",AE:"UAE",GB:"UK",AU:"Australia",US:"USA",OTHER:"Other"};
       const tr=plansBody.insertRow();[p.name,(countryNames[p.country_code]||p.country_code||"India")+" · "+(p.pricing_scope||"general"),frequencyLabel,amountLabel,[p.effective_from,p.effective_to].filter(Boolean).join(" – ")||"—",p.public_status].forEach(v=>addCell(tr,v));
