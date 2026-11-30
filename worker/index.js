@@ -81,82 +81,129 @@ async function adminUser(id, env) {
 const text = (v, max=160) => String(v ?? "").trim().slice(0,max);
 
 async function invite(email, name, role, env) {
-
- const r = await fetch(`${env.SUPABASE_URL}/auth/v1/invite`, {
-
-   method: "POST",
-
-   headers: {
-
-     apikey: env.SUPABASE_SECRET_KEY,
-
-     Authorization: `Bearer ${env.SUPABASE_SECRET_KEY}`,
-
-     "Content-Type": "application/json"
-
-   },
-
-   body: JSON.stringify({ email, data: { full_name: name, role } })
-
- });
-
- const d = await r.json().catch(() => ({}));
-
- if (!r.ok) throw new Error(d.msg || d.message || "Invitation failed; check Supabase email settings.");
-
- const id = d.id || d.user?.id;
-
- if (!id) throw new Error("Invitation response did not include user ID.");
-
- return id;
-
+  const r = await fetch(env.SUPABASE_URL + "/auth/v1/admin/generate_link", {
+    method: "POST",
+    headers: { apikey: env.SUPABASE_SECRET_KEY, Authorization: "Bearer " + env.SUPABASE_SECRET_KEY, "Content-Type": "application/json" },
+    body: JSON.stringify({ type: "invite", email, data: { full_name: name, role } })
+  });
+  const d = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(d.msg || d.message || d.error_description || "Invitation link could not be generated.");
+  const id = d.user?.id || d.id;
+  const actionUrl = d.action_link || d.properties?.action_link;
+  if (!id || !actionUrl) { if (id) await rollbackInvite(id, env); throw new Error("Supabase did not return a valid invitation link."); }
+  return { id, actionUrl };
 }
 
 async function rollbackInvite(id, env) {
-
- await fetch(`${env.SUPABASE_URL}/auth/v1/admin/users/${id}`, {
-
-   method: "DELETE",
-
-   headers: { apikey: env.SUPABASE_SECRET_KEY, Authorization: `Bearer ${env.SUPABASE_SECRET_KEY}` }
-
- });
-
+  try {
+    await fetch(env.SUPABASE_URL + "/auth/v1/admin/users/" + id, { method: "DELETE", headers: { apikey: env.SUPABASE_SECRET_KEY, Authorization: "Bearer " + env.SUPABASE_SECRET_KEY } });
+  } catch (e) { console.error("Supabase invitation rollback failed:", e); }
 }
 
-async function inviteRole(b, role, env) {
-
- const name = text(b.full_name,120);
-
- const email = text(b.email,254).toLowerCase();
-
- if (!name || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) throw new Error("Enter a valid full name and email.");
-
- const old = await env.DB.prepare("SELECT id FROM users WHERE lower(email)=?").bind(email).first();
-
- if (old) throw new Error("This email is already registered.");
-
- const id = await invite(email,name,role,env);
-
- try {
-
-   await env.DB.prepare("INSERT INTO users(id,full_name,email,role,status) VALUES(?,?,?,?,'pending')")
-
-     .bind(id,name,email,role).run();
-
- } catch (e) {
-
-   await rollbackInvite(id,env);
-
-   throw e;
-
- }
-
- return { id, full_name:name, email, status:"pending" };
-
+async function sendInviteEmail(email, name, role, actionUrl, authUserId, eventKey, env) {
+  if (!env.RESEND_API_KEY) throw new Error("Resend email service is not configured.");
+  const teacher = role === "teacher";
+  const templateId = teacher ? "53c4f25c-47b3-4138-81ea-55b88da87f98" : "3706e568-c7b0-4080-9358-fc0c24f4d6df";
+  const variables = teacher ? { TEACHER_NAME: name, ACTION_URL: actionUrl, REGISTERED_EMAIL: email } : { STUDENT_NAME: name, ACTION_URL: actionUrl, REGISTERED_EMAIL: email };
+  const r = await fetch("https://api.resend.com/emails", {
+    method: "POST",
+    headers: { Authorization: "Bearer " + env.RESEND_API_KEY, "Content-Type": "application/json", "Idempotency-Key": "dhyanshedu-invite-" + authUserId + "-" + eventKey },
+    body: JSON.stringify({ from: "DhyanshEdu <noreply@dhyanshedu.com>", to: [email], template: { id: templateId, variables } })
+  });
+  const d = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(d.message || d.error || "Invitation email could not be sent.");
+  return d;
 }
 
+async function recoveryInvite(email, name, role, env) {
+  const r = await fetch(env.SUPABASE_URL + "/auth/v1/admin/generate_link", {
+    method: "POST",
+    headers: { apikey: env.SUPABASE_SECRET_KEY, Authorization: "Bearer " + env.SUPABASE_SECRET_KEY, "Content-Type": "application/json" },
+    body: JSON.stringify({ type: "recovery", email, data: { full_name: name, role } })
+  });
+  const d = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(d.msg || d.message || d.error_description || "A fresh account activation link could not be generated.");
+  const id = d.user?.id || d.id;
+  const actionUrl = d.action_link || d.properties?.action_link;
+  if (!id || !actionUrl) throw new Error("Supabase did not return a valid reactivation link.");
+  return { id, actionUrl };
+}
 
+async function inviteRole(b, role, env, actorId) {
+  const name = text(b.full_name,120);
+  const email = text(b.email,254).toLowerCase();
+  if (!name || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) throw new Error("Enter a valid full name and email.");
+  if (!env.RESEND_API_KEY) throw new Error("Resend email service is not configured.");
+  const old = await env.DB.prepare("SELECT id,full_name,email,role,status,deleted_at,deleted_by FROM users WHERE lower(email)=? LIMIT 1").bind(email).first();
+  if (old) {
+    if (!old.deleted_at) throw new Error("This email is already registered.");
+    if (old.role !== role) throw new Error("This email belongs to a previously removed " + old.role + " account. Restore it using the original role.");
+    // Supabase no longer has this archived user's Auth identity. Generate a new invite identity,
+    // then remap every known D1 user reference in one deferred-FK transaction.
+    const created = await invite(email,name,role,env);
+    const oldId = old.id, newId = created.id, auditId = crypto.randomUUID();
+    const refs = [
+      ["assignment_submissions","student_id"],["assignments","teacher_id"],["audit_logs","actor_id"],
+      ["batch_students","student_id"],["batch_teachers","teacher_id"],["batches","created_by"],
+      ["enquiries","assigned_to"],["enquiry_history","actor_id"],["exam_attachments","uploaded_by"],
+      ["exam_attempts","student_id"],["exams","created_by"],["fee_adjustments","created_by"],
+      ["file_assets","owner_id"],["live_class_attendance","student_id"],["live_class_attendance","marked_by"],
+      ["live_classes","teacher_id"],["notifications","user_id"],["questions","teacher_id"],
+      ["results","student_id"],["results","evaluated_by"],["student_badges","student_id"],
+      ["student_class_entitlements","student_id"],["student_class_entitlements","created_by"],
+      ["student_fee_accounts","student_id"],["student_profiles","user_id"],["study_materials","teacher_id"],
+      ["teacher_assignments","teacher_id"],["teacher_coverage_assignments","primary_teacher_id"],
+      ["teacher_coverage_assignments","substitute_teacher_id"],["teacher_coverage_assignments","created_by"],
+      ["teacher_leaves","teacher_id"],["teacher_leaves","reviewed_by"],
+      ["student_fee_accounts","created_by"],["fee_transactions","recorded_by"],
+      ["audit_logs","actor_user_id"],["users","deleted_by"]
+    ];
+    const statements = [env.DB.prepare("PRAGMA defer_foreign_keys=ON")];
+    for (const [table,column] of refs) {
+      statements.push(env.DB.prepare("UPDATE " + table + " SET " + column + "=? WHERE " + column + "=?").bind(newId,oldId));
+    }
+    const details = JSON.stringify({full_name:name,email,previous_auth_user_id:oldId,new_auth_user_id:newId});
+    statements.push(env.DB.prepare("UPDATE users SET id=?,full_name=?,status='pending',deleted_at=NULL,deleted_by=NULL WHERE id=? AND role=? AND deleted_at IS NOT NULL").bind(newId,name,oldId,role));
+    statements.push(env.DB.prepare("INSERT INTO audit_logs(id,actor_id,actor_user_id,action,entity_type,entity_id,details,details_json) VALUES(?,?,?,?,?,?,?,?)").bind(auditId,actorId,actorId,role+"_restored","user",newId,details,details));
+    try {
+      const result = await env.DB.batch(statements);
+      const userUpdate = result[refs.length+1];
+      if (!userUpdate?.meta?.changes) throw new Error("Archived teacher record was not updated; the database transaction must be reviewed.");
+    } catch (e) {
+      await rollbackInvite(newId,env);
+      throw new Error("D1 restoration did not complete. No historical records were intentionally changed. " + e.message);
+    }
+    try {
+      await sendInviteEmail(email,name,role,created.actionUrl,newId,crypto.randomUUID(),env);
+    } catch (e) {
+      try {
+        const rollback = [env.DB.prepare("PRAGMA defer_foreign_keys=ON")];
+        for (const [table,column] of refs) {
+          rollback.push(env.DB.prepare("UPDATE " + table + " SET " + column + "=? WHERE " + column + "=?").bind(oldId,newId));
+        }
+        rollback.push(env.DB.prepare("UPDATE users SET id=?,full_name=?,status=?,deleted_at=?,deleted_by=? WHERE id=? AND role=?").bind(oldId,old.full_name,old.status,old.deleted_at,old.deleted_by,newId,role));
+        rollback.push(env.DB.prepare("DELETE FROM audit_logs WHERE id=?").bind(auditId));
+        await env.DB.batch(rollback);
+        await rollbackInvite(newId,env);
+      } catch (rollbackError) {
+        console.error("Teacher restoration rollback failed; Auth identity retained for manual recovery:",rollbackError);
+        throw new Error("The teacher record was remapped, but the invitation email failed and automatic rollback also failed. The new login has been retained to protect the linked records; manual recovery is required.");
+      }
+      throw e;
+    }
+    return { id:newId, full_name:name, email, status:"pending", restored:true };
+  }
+  const created = await invite(email,name,role,env);
+  try {
+    await env.DB.prepare("INSERT INTO users(id,full_name,email,role,status) VALUES(?,?,?,?,'pending')").bind(created.id,name,email,role).run();
+    await sendInviteEmail(email,name,role,created.actionUrl,created.id,crypto.randomUUID(),env);
+  } catch (e) {
+    try { await env.DB.prepare("DELETE FROM users WHERE id=? AND role=?").bind(created.id,role).run(); } catch (cleanupError) { console.error("D1 invitation rollback failed:", cleanupError); }
+    await rollbackInvite(created.id,env);
+    throw e;
+  }
+  return { id:created.id, full_name:name, email, status:"pending", restored:false };
+}
 
 export default {
 
@@ -179,10 +226,12 @@ export default {
      if (path === "/api/public/fee-plans" && method === "GET") {
        const origin = request.headers.get("Origin") || "";
        if (!ALLOWED_ORIGINS.includes(origin)) return reply({error:"Origin not allowed"},403,request);
+       const country = (new URL(request.url).searchParams.get("country") || "IN").toUpperCase();
+       if (!["IN","AE","GB","AU","US","OTHER"].includes(country)) return reply({error:"Unsupported country selection."},400,request);
        const q = await env.DB.prepare(
-         "SELECT id,name,plan_name,description,amount_paise,billing_frequency,batch_type,inclusions,terms,effective_from,effective_to FROM fee_plans WHERE is_active=1 AND public_status='published' AND (effective_from IS NULL OR effective_from<=date('now')) AND (effective_to IS NULL OR effective_to>=date('now')) ORDER BY name"
-       ).all();
-       return reply({success:true,fee_plans:q.results||[]},200,request);
+         "SELECT id,name,plan_name,description,amount_minor_units,currency_code,country_code,billing_frequency,batch_type,class_count,class_duration_minutes,one_to_one_premium_percent,programme_code,inclusions,terms,effective_from,effective_to FROM fee_plans WHERE country_code=? AND is_active=1 AND public_status='published' AND billing_frequency='monthly' AND (effective_from IS NULL OR effective_from<=date('now')) AND (effective_to IS NULL OR effective_to>=date('now')) ORDER BY programme_code,CASE WHEN batch_type='group' THEN 0 ELSE 1 END,name"
+       ).bind(country).all();
+       return reply({success:true,country_code:country,fee_plans:q.results||[]},200,request);
      }
 
      // Preserve the existing public website enquiry submission route.
@@ -193,15 +242,19 @@ export default {
        const student = text(b.student_name,120), parent = text(b.parent_name,120);
        const phone = text(b.phone,30), email = text(b.email,254).toLowerCase();
        const studentClass = text(b.student_class,30), board = text(b.board,80);
+       const source = text(b.source,40) || "public_website";
+       if (!["public_website","uae_website"].includes(source)) return reply({error:"Invalid enquiry source."},400,request);
        let courseInterest = text(b.course_interest,240);
        const feePlanId = text(b.fee_plan_id,80), learningFormat = text(b.learning_format,20);
        if (feePlanId) {
          const plan = await env.DB.prepare(
-           "SELECT id,name,amount_paise,batch_type FROM fee_plans WHERE id=? AND is_active=1 AND public_status='published' AND (effective_from IS NULL OR effective_from<=date('now')) AND (effective_to IS NULL OR effective_to>=date('now'))"
+           "SELECT id,name,amount_minor_units,currency_code,country_code,batch_type,class_count,class_duration_minutes,billing_frequency FROM fee_plans WHERE id=? AND is_active=1 AND public_status='published' AND billing_frequency='monthly' AND (effective_from IS NULL OR effective_from<=date('now')) AND (effective_to IS NULL OR effective_to>=date('now'))"
          ).bind(feePlanId).first();
          if (!plan) return reply({error:"This fee option is no longer available. Please refresh the page and select again."},409,request);
          if (!["one_to_one","group"].includes(learningFormat) || plan.batch_type !== learningFormat) return reply({error:"Please select a valid learning format."},400,request);
-         courseInterest = `${plan.name} | ${learningFormat === "one_to_one" ? "One-to-one" : "Small group"} | ₹${(Number(plan.amount_paise)/100).toLocaleString("en-IN")}/60 min`;
+         const currencyAmount = Number(plan.amount_minor_units || 0) / 100;
+         const currencyLabel = new Intl.NumberFormat("en", {style:"currency",currency:plan.currency_code,maximumFractionDigits:0}).format(currencyAmount);
+         courseInterest = `${plan.name} | ${learningFormat === "one_to_one" ? "One-to-one" : "Small group"} | ${currencyLabel}/month | ${plan.class_count} classes × ${plan.class_duration_minutes} min`;
        }
        if (!student || !phone || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || !studentClass) {
          return reply({error:"Please provide student name, phone, valid email and class."},400,request);
@@ -209,8 +262,8 @@ export default {
        const digits = phone.replace(/\D/g,"").length;
        if (digits < 7 || digits > 15) return reply({error:"Enter a valid phone number."},400,request);
        const id = crypto.randomUUID();
-       await env.DB.prepare("INSERT INTO enquiries(id,student_name,parent_name,phone,email,student_class,board,course_interest) VALUES(?,?,?,?,?,?,?,?)")
-         .bind(id,student,parent||null,phone,email,studentClass,board||null,courseInterest||null).run();
+       await env.DB.prepare("INSERT INTO enquiries(id,student_name,parent_name,phone,email,student_class,board,source,course_interest) VALUES(?,?,?,?,?,?,?,?,?)")
+         .bind(id,student,parent||null,phone,email,studentClass,board||null,source,courseInterest||null).run();
        return reply({success:true,id,message:"Your enquiry has been received. Our team will contact you."},201,request);
      }
 
@@ -279,10 +332,15 @@ export default {
      // Existing Admin enquiry inbox, assignment, follow-up and history APIs.
      if (path === "/api/enquiries" && method === "GET" && account.role === "admin") {
        const status = url.searchParams.get("status") || "";
+       const source = url.searchParams.get("source") || "";
        if (!["","new","contacted","demo_scheduled","enrolled","closed"].includes(status)) return reply({error:"Invalid status"},400,request);
+       if (!["","public_website","uae_website"].includes(source)) return reply({error:"Invalid source"},400,request);
+       const filters = [], params = [];
+       if (status) { filters.push("e.status=?"); params.push(status); }
+       if (source) { filters.push("e.source=?"); params.push(source); }
        const sql = "SELECT e.*,u.full_name assigned_name FROM enquiries e LEFT JOIN users u ON u.id=e.assigned_to " +
-         (status ? "WHERE e.status=? " : "") + "ORDER BY e.created_at DESC LIMIT 500";
-       const q = status ? await env.DB.prepare(sql).bind(status).all() : await env.DB.prepare(sql).all();
+         (filters.length ? "WHERE " + filters.join(" AND ") + " " : "") + "ORDER BY e.created_at DESC LIMIT 500";
+       const q = await env.DB.prepare(sql).bind(...params).all();
        return reply({success:true,enquiries:q.results||[]},200,request);
      }
 
@@ -790,7 +848,7 @@ export default {
 
        const b = await body(request);
 
-       try { const teacher=await inviteRole(b,"teacher",env); return reply({success:true,teacher,message:"Invitation sent. Access is pending Admin approval."},201,request); }
+       try { const teacher=await inviteRole(b,"teacher",env,admin.id); return reply({success:true,teacher,message:teacher.restored?"Teacher restored. A fresh activation email was sent; approval is pending.":"Invitation sent. Access is pending Admin approval."},teacher.restored?200:201,request); }
 
        catch(e){ return reply({error:e.message},400,request); }
 
@@ -854,7 +912,7 @@ export default {
 
        const b=await body(request);
 
-       try { const student=await inviteRole(b,"student",env); return reply({success:true,student,message:"Student invitation sent. Access is pending approval."},201,request); }
+       try { const student=await inviteRole(b,"student",env,admin.id); return reply({success:true,student,message:student.restored?"Student restored. A fresh activation email was sent; approval is pending.":"Student invitation sent. Access is pending approval."},student.restored?200:201,request); }
 
        catch(e){ return reply({error:e.message},400,request); }
 
@@ -1004,7 +1062,7 @@ export default {
 
        if (!name || !curriculumId || !yearId) return reply({error:"Enter a class name, curriculum and academic year"},400,request);
 
-       const curriculum=await env.DB.prepare("SELECT id FROM curricula WHERE id=? AND status='active'").bind(curriculumId).first();
+       const curriculum=await env.DB.prepare("SELECT id FROM curricula WHERE id=?").bind(curriculumId).first();
 
        const year=await env.DB.prepare("SELECT id,name FROM academic_years WHERE id=? AND is_active=1").bind(yearId).first();
 
@@ -1016,6 +1074,21 @@ export default {
 
        return reply({success:true,id:result.meta?.last_row_id},201,request);
 
+     }
+
+     m=path.match(/^\/api\/classes\/(\d+)$/i);
+     if (m && method === "PATCH") {
+       const b=await body(request), name=text(b.class_name,80), section=text(b.section,30)||null, curriculumId=text(b.curriculum_id,64), yearName=text(b.academic_year,80);
+       if (!name || !curriculumId || !yearName) return reply({error:"Enter a class name, curriculum and academic year"},400,request);
+       const [curriculum,year]=await Promise.all([
+         env.DB.prepare("SELECT id FROM curricula WHERE id=? AND status='active'").bind(curriculumId).first(),
+         env.DB.prepare("SELECT id,name FROM academic_years WHERE name=?").bind(yearName).first()
+       ]);
+       if (!curriculum) return reply({error:"Select an active curriculum"},400,request);
+       if (!year) return reply({error:"Select a valid academic year"},400,request);
+       const r=await env.DB.prepare("UPDATE classes SET class_name=?,section=?,academic_year=?,curriculum_id=? WHERE id=?").bind(name,section,year.name,curriculumId,m[1]).run();
+       if (!r.meta?.changes) return reply({error:"Class not found"},404,request);
+       return reply({success:true},200,request);
      }
 
      m=path.match(/^\/api\/classes\/(\d+)\/status$/i);
@@ -1061,6 +1134,15 @@ export default {
      }
 
 // Subject IDs are INTEGER in the existing D1 schema.*
+
+     m=path.match(/^\/api\/subjects\/(\d+)$/i);
+     if (m && method === "PATCH") {
+       const b=await body(request), name=text(b.subject_name,80);
+       if (!name) return reply({error:"Subject name is required"},400,request);
+       const r=await env.DB.prepare("UPDATE subjects SET subject_name=? WHERE id=?").bind(name,m[1]).run();
+       if (!r.meta?.changes) return reply({error:"Subject not found"},404,request);
+       return reply({success:true},200,request);
+     }
 
      m=path.match(/^\/api\/subjects\/(\d+)\/status$/i);
 
