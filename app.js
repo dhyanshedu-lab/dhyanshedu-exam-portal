@@ -1396,8 +1396,8 @@ async function loadAdminFees(){
       const value=code+" "+name;
       if(/foundation|grade[s]? 4 5|class 4 5|4 5/.test(value))return 0;
       if(/middle|grade[s]? 6 8|class 6 8|6 8/.test(value))return 1;
-      if(/secondary|grade[s]? 9 10|class 9 10|9 10/.test(value))return 2;
       if(/senior|grade[s]? 11 12|class 11 12|11 12/.test(value))return 3;
+      if(/secondary|grade[s]? 9 10|class 9 10|9 10/.test(value))return 2;
       if(/jee/.test(value))return 4;
       return 99;
     };
