@@ -179,10 +179,12 @@ export default {
      if (path === "/api/public/fee-plans" && method === "GET") {
        const origin = request.headers.get("Origin") || "";
        if (!ALLOWED_ORIGINS.includes(origin)) return reply({error:"Origin not allowed"},403,request);
+       const country = (new URL(request.url).searchParams.get("country") || "IN").toUpperCase();
+       if (!["IN","AE","GB","AU","US","OTHER"].includes(country)) return reply({error:"Unsupported country selection."},400,request);
        const q = await env.DB.prepare(
-         "SELECT id,name,plan_name,description,amount_paise,billing_frequency,batch_type,inclusions,terms,effective_from,effective_to FROM fee_plans WHERE is_active=1 AND public_status='published' AND (effective_from IS NULL OR effective_from<=date('now')) AND (effective_to IS NULL OR effective_to>=date('now')) ORDER BY name"
-       ).all();
-       return reply({success:true,fee_plans:q.results||[]},200,request);
+         "SELECT id,name,plan_name,description,amount_minor_units,currency_code,country_code,billing_frequency,batch_type,class_count,class_duration_minutes,one_to_one_premium_percent,programme_code,inclusions,terms,effective_from,effective_to FROM fee_plans WHERE country_code=? AND is_active=1 AND public_status='published' AND billing_frequency='monthly' AND (effective_from IS NULL OR effective_from<=date('now')) AND (effective_to IS NULL OR effective_to>=date('now')) ORDER BY programme_code,CASE WHEN batch_type='group' THEN 0 ELSE 1 END,name"
+       ).bind(country).all();
+       return reply({success:true,country_code:country,fee_plans:q.results||[]},200,request);
      }
 
      // Preserve the existing public website enquiry submission route.
@@ -197,11 +199,13 @@ export default {
        const feePlanId = text(b.fee_plan_id,80), learningFormat = text(b.learning_format,20);
        if (feePlanId) {
          const plan = await env.DB.prepare(
-           "SELECT id,name,amount_paise,batch_type FROM fee_plans WHERE id=? AND is_active=1 AND public_status='published' AND (effective_from IS NULL OR effective_from<=date('now')) AND (effective_to IS NULL OR effective_to>=date('now'))"
+           "SELECT id,name,amount_minor_units,currency_code,country_code,batch_type,class_count,class_duration_minutes,billing_frequency FROM fee_plans WHERE id=? AND is_active=1 AND public_status='published' AND billing_frequency='monthly' AND (effective_from IS NULL OR effective_from<=date('now')) AND (effective_to IS NULL OR effective_to>=date('now'))"
          ).bind(feePlanId).first();
          if (!plan) return reply({error:"This fee option is no longer available. Please refresh the page and select again."},409,request);
          if (!["one_to_one","group"].includes(learningFormat) || plan.batch_type !== learningFormat) return reply({error:"Please select a valid learning format."},400,request);
-         courseInterest = `${plan.name} | ${learningFormat === "one_to_one" ? "One-to-one" : "Small group"} | ₹${(Number(plan.amount_paise)/100).toLocaleString("en-IN")}/60 min`;
+         const currencyAmount = (Number(plan.amount_minor_units || 0) / 100);
+         const currencyLabel = new Intl.NumberFormat("en", {style:"currency",currency:plan.currency_code,maximumFractionDigits:0}).format(currencyAmount);
+         courseInterest = `${plan.name} | ${learningFormat === "one_to_one" ? "One-to-one" : "Small group"} | ${currencyLabel}/month | ${plan.class_count} classes × ${plan.class_duration_minutes} min`;
        }
        if (!student || !phone || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || !studentClass) {
          return reply({error:"Please provide student name, phone, valid email and class."},400,request);
