@@ -2,8 +2,6 @@
 -- A complete D1 export backup was completed before this migration was prepared.
 -- Existing student fee agreements, payments, receipts and audit history are preserved.
 -- Monetary values are stored in minor currency units (paise, fils, pence or cents).
-PRAGMA foreign_keys = ON;
-
 ALTER TABLE fee_plans ADD COLUMN country_code TEXT NOT NULL DEFAULT 'IN'
   CHECK (country_code IN ('IN','AE','GB','AU','US','OTHER'));
 ALTER TABLE fee_plans ADD COLUMN currency_code TEXT NOT NULL DEFAULT 'INR'
