@@ -9,6 +9,327 @@ const API_URL = "https://dhyanshedu-api-proxy.dhyanshedu.workers.dev";
 
 const $ = s => document.querySelector(s);
 
+// ---------------------------------------------------------------------------
+// Portal UX, accessibility and safety helpers (2026-12-25 review fixes).
+// Everything here is frontend-only and does not change any API contract.
+// ---------------------------------------------------------------------------
+const pendingApiRequests = new Set();
+function trackApiRequest(promise) {
+  pendingApiRequests.add(promise);
+  promise.then(() => pendingApiRequests.delete(promise), () => pendingApiRequests.delete(promise));
+  return promise;
+}
+
+// Builds a form-card whose heading and text are set with textContent, so
+// teacher/student-written titles can never be interpreted as HTML.
+// staticHtml must only ever contain trusted, hard-coded markup.
+function safePanelCard(heading, text = null, staticHtml = "") {
+  const card = document.createElement("div");
+  card.className = "form-card";
+  const h = document.createElement("h3");
+  h.textContent = heading;
+  h.tabIndex = -1;
+  card.append(h);
+  if (text != null) { const p = document.createElement("p"); p.textContent = text; card.append(p); }
+  if (staticHtml) { const t = document.createElement("template"); t.innerHTML = staticHtml; card.append(t.content); }
+  return card;
+}
+function focusPanelHeading(panel) {
+  const heading = panel?.querySelector("h2, h3");
+  if (!heading) return;
+  if (!heading.hasAttribute("tabindex")) heading.tabIndex = -1;
+  try { heading.focus({ preventScroll: true }); } catch { /* ignore */ }
+}
+
+// ---- Maths rendering (KaTeX auto-render, lazy-loaded; plain text fallback) ----
+const KATEX_BASE = "https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/";
+let katexLoader = null;
+function loadKatex() {
+  if (window.renderMathInElement) return Promise.resolve(true);
+  if (katexLoader) return katexLoader;
+  const addScript = (src, integrity) => new Promise((resolve, reject) => {
+    const s = document.createElement("script");
+    s.src = src; s.defer = true; s.crossOrigin = "anonymous"; s.integrity = integrity;
+    s.onload = resolve; s.onerror = reject; document.head.append(s);
+  });
+  const css = document.createElement("link");
+  css.rel = "stylesheet"; css.href = KATEX_BASE + "katex.min.css"; css.crossOrigin = "anonymous";
+  css.integrity = "sha384-nB0miv6/jRmo5UMMR1wu3Gz6NLsoTkbqJghGIsx//Rlm+ZU03BU6SQNC66uf4l5+";
+  document.head.append(css);
+  katexLoader = addScript(KATEX_BASE + "katex.min.js", "sha384-7zkQWkzuo3B5mTepMUcHkMB5jZaolc2xDwL6VFqjFALcbeS9Ggm/Yr2r3Dy4lfFg")
+    .then(() => addScript(KATEX_BASE + "contrib/auto-render.min.js", "sha384-43gviWU0YVjaDtb/GhzOouOXtZMP/7XUzwPTstBeZFe/+rCMvRwr4yROQP43s0Xk"))
+    .then(() => true)
+    .catch(error => { console.warn("Maths rendering unavailable; showing plain text.", error); katexLoader = null; return false; });
+  return katexLoader;
+}
+async function renderMath(root, { inlineDollar = true } = {}) {
+  if (!root) return;
+  const text = root.textContent || "";
+  if (!/\$|\\\(|\\\[/.test(text)) return;
+  if (!(await loadKatex()) || !window.renderMathInElement || !root.isConnected) return;
+  const delimiters = [
+    { left: "$$", right: "$$", display: true },
+    { left: "\\[", right: "\\]", display: true },
+    { left: "\\(", right: "\\)", display: false }
+  ];
+  if (inlineDollar) delimiters.push({ left: "$", right: "$", display: false });
+  try {
+    window.renderMathInElement(root, {
+      delimiters, throwOnError: false, trust: false, strict: "ignore",
+      ignoredTags: ["script", "noscript", "style", "textarea", "pre", "code", "option", "select", "input", "button"],
+      ignoredClasses: ["no-math"]
+    });
+  } catch (error) { console.warn("Could not render maths; showing plain text.", error); }
+}
+
+// ---- Client-side table search / status filter ----
+function rowSearchText(tr) {
+  const parts = [];
+  tr.querySelectorAll("select").forEach(s => parts.push(s.selectedOptions[0]?.textContent || ""));
+  tr.querySelectorAll("input:not([type=checkbox]):not([type=radio]), textarea").forEach(i => parts.push(i.value || ""));
+  const walker = document.createTreeWalker(tr, NodeFilter.SHOW_TEXT, {
+    acceptNode: node => node.parentElement?.closest("select, option, textarea, button") ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT
+  });
+  while (walker.nextNode()) parts.push(walker.currentNode.nodeValue || "");
+  return parts.join(" ").toLowerCase();
+}
+function isPlaceholderRow(tr) { return tr.cells.length === 1 && tr.cells[0].colSpan > 1; }
+function attachTableFilter({ tbody, key, label = "Search", placeholder = "Search…", statuses = null, statusLabel = "Status", statusOf = null }) {
+  if (!tbody || tbody.dataset.filterAttached === "1") return null;
+  tbody.dataset.filterAttached = "1";
+  const anchor = tbody.closest(".table-scroll") || tbody.closest("table");
+  if (!anchor) return null;
+  const bar = document.createElement("div");
+  bar.className = "table-toolbar";
+  bar.setAttribute("role", "search");
+  const searchId = "table-search-" + key;
+  const searchLabel = document.createElement("label"); searchLabel.htmlFor = searchId; searchLabel.className = "sr-only"; searchLabel.textContent = label;
+  const search = document.createElement("input"); search.type = "search"; search.id = searchId; search.placeholder = placeholder; search.autocomplete = "off";
+  bar.append(searchLabel, search);
+  let select = null;
+  if (statuses && statusOf) {
+    const selectId = "table-status-" + key;
+    const selectLabel = document.createElement("label"); selectLabel.htmlFor = selectId; selectLabel.className = "sr-only"; selectLabel.textContent = statusLabel;
+    select = document.createElement("select"); select.id = selectId;
+    statuses.forEach(([value, text]) => { const o = document.createElement("option"); o.value = value; o.textContent = text; select.append(o); });
+    bar.append(selectLabel, select);
+  }
+  const count = document.createElement("span"); count.className = "table-filter-count muted"; count.setAttribute("aria-live", "polite");
+  bar.append(count);
+  anchor.before(bar);
+  const apply = () => {
+    const q = search.value.trim().toLowerCase();
+    const status = select?.value || "";
+    let total = 0, shown = 0;
+    Array.from(tbody.rows).forEach(tr => {
+      if (isPlaceholderRow(tr)) { tr.hidden = false; return; }
+      total++;
+      const matchesText = !q || rowSearchText(tr).includes(q);
+      const matchesStatus = !status || String(statusOf(tr) || "").toLowerCase() === status;
+      tr.hidden = !(matchesText && matchesStatus);
+      if (!tr.hidden) shown++;
+    });
+    count.textContent = (q || status) && total ? shown + " of " + total + " shown" : "";
+  };
+  search.addEventListener("input", apply);
+  select?.addEventListener("change", apply);
+  new MutationObserver(apply).observe(tbody, { childList: true });
+  apply();
+  return { search, select, apply };
+}
+const statusCellOf = index => tr => tr.cells[index]?.textContent.trim().toLowerCase();
+function initAdminTableFilters() {
+  const peopleStatuses = [["", "All statuses"], ["pending", "Pending"], ["approved", "Approved"], ["inactive", "Inactive"]];
+  attachTableFilter({ tbody: $("#student-list"), key: "students", label: "Search students", placeholder: "Search students by name or email", statuses: peopleStatuses, statusLabel: "Filter students by status", statusOf: statusCellOf(2) });
+  attachTableFilter({ tbody: $("#teacher-list"), key: "teachers", label: "Search teachers", placeholder: "Search teachers by name or email", statuses: peopleStatuses, statusLabel: "Filter teachers by status", statusOf: statusCellOf(2) });
+  attachTableFilter({ tbody: $("#enquiries-list"), key: "enquiries", label: "Search enquiries", placeholder: "Search name, phone, email, class or notes" });
+  attachTableFilter({ tbody: $("#fee-account-list"), key: "fee-accounts", label: "Search fee accounts", placeholder: "Search student or description",
+    statuses: [["", "All fee statuses"], ["overdue", "Overdue"], ["pending", "Pending"], ["partial", "Partially paid"], ["paid", "Paid"], ["refunded", "Refunded"]],
+    statusLabel: "Filter fee accounts by status", statusOf: tr => tr.dataset.feeStatus });
+}
+
+// ---- Fees ----
+function formatFeeAmount(minor, currency) {
+  const code = String(currency || "INR").toUpperCase();
+  if (code === "INR") return rupees(minor);
+  try { return new Intl.NumberFormat("en", { style: "currency", currency: code, maximumFractionDigits: 2 }).format(Number(minor || 0) / 100); }
+  catch { return code + " " + (Number(minor || 0) / 100).toFixed(2); }
+}
+function setFeeOverdueSummary(count, balanceMinor) {
+  const el = $("#fee-overdue-summary");
+  if (!el) return;
+  el.replaceChildren();
+  el.classList.toggle("has-overdue", count > 0);
+  if (!count) { el.textContent = "No overdue fee accounts."; return; }
+  el.append(count + " overdue account" + (count === 1 ? "" : "s") + " · " + rupees(balanceMinor) + " past due ");
+  const show = document.createElement("button");
+  show.type = "button"; show.className = "btn btn-secondary btn-small"; show.textContent = "Show overdue only";
+  show.addEventListener("click", () => { const s = $("#table-status-fee-accounts"); if (s) { s.value = "overdue"; s.dispatchEvent(new Event("change")); s.focus(); } });
+  el.append(show);
+}
+
+// ---- Enquiry -> student account shortcut ----
+function prefillStudentFromEnquiry(enquiry) {
+  page("students");
+  const name = $("#student-full-name"), email = $("#student-email");
+  if (name) name.value = enquiry.student_name || "";
+  if (email) email.value = enquiry.email || "";
+  showMessage("student-message", "Prefilled from the website enquiry for " + (enquiry.student_name || "this student") + ". Review the details, then select Invite student. Update the enquiry status to Enrolled once the invite is sent.");
+  $("#student-form")?.scrollIntoView({ behavior: "smooth", block: "center" });
+  name?.focus({ preventScroll: true });
+}
+
+// ---- Student: next class spotlight ----
+function renderNextClassSpotlight(classes) {
+  document.getElementById("next-class-spotlight")?.remove();
+  const slot = $("#student-progress-slot");
+  if (!slot) return;
+  const now = Date.now();
+  const upcoming = (classes || [])
+    .filter(c => c.starts_at && ["scheduled", "live"].includes(String(c.status || "scheduled").toLowerCase()))
+    .map(c => { const start = new Date(c.starts_at).getTime(); const end = c.ends_at ? new Date(c.ends_at).getTime() : start + 60 * 60000; return { c, start, end }; })
+    .filter(x => Number.isFinite(x.start) && x.end > now)
+    .sort((a, b) => a.start - b.start);
+  const card = document.createElement("section");
+  card.id = "next-class-spotlight"; card.className = "next-class-card";
+  card.setAttribute("aria-labelledby", "next-class-heading");
+  const eyebrow = document.createElement("p"); eyebrow.className = "eyebrow light"; eyebrow.textContent = "NEXT LIVE CLASS";
+  const h = document.createElement("h2"); h.id = "next-class-heading";
+  card.append(eyebrow, h);
+  if (!upcoming.length) {
+    h.textContent = "No upcoming live class scheduled";
+    const p = document.createElement("p"); p.textContent = "Your next class and its Join link will appear here as soon as it is scheduled.";
+    card.append(p); slot.before(card); return;
+  }
+  const { c, start } = upcoming[0];
+  h.textContent = c.title || "Live class";
+  const when = new Date(start).toLocaleString(undefined, { weekday: "short", day: "numeric", month: "short", hour: "numeric", minute: "2-digit", timeZoneName: "short" });
+  const meta = document.createElement("p");
+  meta.textContent = [when, c.batch_name, c.teacher_name ? "with " + c.teacher_name : ""].filter(Boolean).join(" · ");
+  const minutes = Math.round((start - now) / 60000);
+  const live = String(c.status).toLowerCase() === "live" || minutes <= 0;
+  const countdown = document.createElement("p"); countdown.className = "next-class-countdown";
+  countdown.textContent = live ? "Live now" : minutes < 60 ? "Starts in " + minutes + " min" : minutes < 1440 ? "Starts in " + Math.floor(minutes / 60) + " h " + (minutes % 60) + " min" : "Starts in " + Math.round(minutes / 1440) + " day(s)";
+  card.append(meta, countdown);
+  const link = safeMeetingLink(c.meeting_url);
+  if (link instanceof HTMLAnchorElement) {
+    const joinable = live || minutes <= 10;
+    link.className = "btn " + (joinable ? "btn-primary" : "btn-secondary") + " next-class-join";
+    link.textContent = joinable ? "Join class now" : "Open class link";
+    link.setAttribute("aria-label", (joinable ? "Join " : "Open link for ") + (c.title || "live class") + " (opens in a new tab)");
+    card.append(link);
+    if (!joinable) { const note = document.createElement("small"); note.textContent = "Join opens 10 minutes before the start time."; card.append(note); }
+  } else {
+    const note = document.createElement("small"); note.textContent = "Your teacher will share the meeting link before class."; card.append(note);
+  }
+  slot.before(card);
+}
+
+// ---- Teacher: section switcher + grading queue ----
+function activateTeacherTab(name) {
+  document.querySelectorAll("[data-teacher-tab-panel]").forEach(panel => panel.classList.toggle("hidden", panel.dataset.teacherTabPanel !== name));
+  document.querySelectorAll("[data-teacher-tab]").forEach(tab => {
+    const selected = tab.dataset.teacherTab === name;
+    tab.setAttribute("aria-selected", String(selected));
+    tab.tabIndex = selected ? 0 : -1;
+    tab.classList.toggle("active", selected);
+  });
+}
+function revealWorkspaceTarget(target) {
+  const panel = target.closest("[data-teacher-tab-panel]");
+  if (panel) activateTeacherTab(panel.dataset.teacherTabPanel);
+  target.scrollIntoView({ behavior: "smooth", block: "start" });
+  focusPanelHeading(target.matches(".table-card, .form-card, .section-heading") ? target : target.closest(".table-card, .form-card") || target);
+}
+document.addEventListener("click", event => {
+  const tab = event.target.closest("[data-teacher-tab]");
+  if (tab) activateTeacherTab(tab.dataset.teacherTab);
+});
+document.addEventListener("keydown", event => {
+  const tab = event.target.closest?.("[data-teacher-tab]");
+  if (!tab || !["ArrowRight", "ArrowLeft", "Home", "End"].includes(event.key)) return;
+  const tabs = Array.from(document.querySelectorAll("[data-teacher-tab]"));
+  let i = tabs.indexOf(tab);
+  i = event.key === "Home" ? 0 : event.key === "End" ? tabs.length - 1 : (i + (event.key === "ArrowRight" ? 1 : -1) + tabs.length) % tabs.length;
+  event.preventDefault(); tabs[i].focus(); activateTeacherTab(tabs[i].dataset.teacherTab);
+});
+function evaluationState(item) {
+  if (item.published_at) return "published";
+  if (item.attempt_status === "evaluated") return "ready";
+  return "needs";
+}
+function updateGradingSummary(rows) {
+  const needs = rows.filter(r => evaluationState(r) === "needs").length;
+  const ready = rows.filter(r => evaluationState(r) === "ready").length;
+  const summary = $("#grading-summary");
+  if (summary) summary.textContent = needs + " need grading · " + ready + " evaluated, ready to publish · " + (rows.length - needs - ready) + " published";
+  const badge = $("#needs-grading-badge");
+  if (badge) { badge.textContent = String(needs); badge.hidden = !needs; badge.setAttribute("aria-label", needs + " submissions need grading"); }
+  attachTableFilter({ tbody: $("#teacher-evaluation-list"), key: "evaluations", label: "Search submissions", placeholder: "Search student or exam",
+    statuses: [["", "All submissions"], ["needs", "Needs grading"], ["ready", "Evaluated – ready to publish"], ["published", "Published"]],
+    statusLabel: "Filter submissions by grading status", statusOf: tr => tr.dataset.gradingState });
+}
+
+// ---- Mobile navigation drawer ----
+function closeMobileNav() {
+  document.body.classList.remove("nav-open");
+  $("#mobile-nav-toggle")?.setAttribute("aria-expanded", "false");
+}
+function toggleMobileNav() {
+  const open = !document.body.classList.contains("nav-open");
+  document.body.classList.toggle("nav-open", open);
+  $("#mobile-nav-toggle")?.setAttribute("aria-expanded", String(open));
+  if (open) $("#portal-sidebar .nav-item:not(.hidden)")?.focus();
+}
+$("#mobile-nav-toggle")?.addEventListener("click", toggleMobileNav);
+$("#nav-backdrop")?.addEventListener("click", closeMobileNav);
+document.addEventListener("keydown", event => { if (event.key === "Escape" && document.body.classList.contains("nav-open")) { closeMobileNav(); $("#mobile-nav-toggle")?.focus(); } });
+
+// ---- Double-submit protection + loading state for every portal form ----
+document.addEventListener("submit", event => {
+  const form = event.target;
+  if (!(form instanceof HTMLFormElement) || ["login-form", "invite-form"].includes(form.id)) return;
+  if (form.dataset.busy === "1") { event.preventDefault(); event.stopImmediatePropagation(); return; }
+  form.dataset.busy = "1"; form.setAttribute("aria-busy", "true");
+  const buttons = Array.from(form.querySelectorAll('button[type="submit"], button:not([type])')).filter(b => !b.disabled);
+  buttons.forEach(b => { b.disabled = true; b.classList.add("is-loading"); });
+  const started = Date.now();
+  const release = () => { delete form.dataset.busy; form.removeAttribute("aria-busy"); buttons.forEach(b => { b.classList.remove("is-loading"); b.disabled = false; }); };
+  const settle = () => {
+    if (Date.now() - started > 60000) return release();
+    if (pendingApiRequests.size) { Promise.allSettled(Array.from(pendingApiRequests)).then(() => setTimeout(settle, 150)); return; }
+    setTimeout(() => { if (pendingApiRequests.size) settle(); else release(); }, 150);
+  };
+  setTimeout(settle, 0);
+}, true);
+
+// ---- Teacher attendance: mark all present ----
+document.addEventListener("click", event => {
+  if (event.target.id !== "mark-all-present") return;
+  const selects = document.querySelectorAll("#teacher-attendance-roster select[data-student-id]");
+  let changed = 0;
+  selects.forEach(s => { if (!s.value) { s.value = "present"; changed++; } });
+  const msg = $("#teacher-attendance-message");
+  if (msg) msg.textContent = changed ? changed + " student(s) marked present. Adjust any exceptions, then select Save attendance." : "Every student already has a status.";
+});
+
+// ---- System health: provider dashboard links only for a verified admin ----
+function injectProviderLinks() {
+  const urls = { cloudflare: "https://dash.cloudflare.com/", supabase: "https://supabase.com/dashboard/projects" };
+  document.querySelectorAll("[data-provider-link]").forEach(el => {
+    if (el.querySelector("a")) return;
+    const a = document.createElement("a");
+    a.href = urls[el.dataset.providerLink]; a.target = "_blank"; a.rel = "noopener noreferrer";
+    a.textContent = el.textContent.trim();
+    el.replaceChildren(a);
+  });
+}
+
+// ---- Status messages are announced to screen readers ----
+document.querySelectorAll(".message:not([role])").forEach(el => el.setAttribute("role", "status"));
+initAdminTableFilters();
+// ---------------------------------------------------------------------------
+
 const supabase = createClient(SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY, {
   auth: {
     persistSession: true,
@@ -32,7 +353,7 @@ function configureLoginMode() {
   $("#login-description").textContent = label
     ? "Sign in with your " + label.toLowerCase() + " account."
     : "Choose your portal and sign in with the account provided to you.";
-  $("#login-button").innerHTML = (label ? "Sign in as " + label : "Sign in") + ' <span>→</span>';
+  $("#login-button").innerHTML = (label ? "Sign in as " + label : "Sign in") + ' <span aria-hidden="true">→</span>';
 }
 configureLoginMode();
 
@@ -54,7 +375,8 @@ function isPasswordRecovery() {
   return hash.get("type") === "recovery" || query.get("type") === "recovery";
 }
 
-async function api(path, opts = {}) {
+function api(path, opts = {}) { return trackApiRequest(apiRequest(path, opts)); }
+async function apiRequest(path, opts = {}) {
   const { data: { session } } = await supabase.auth.getSession();
 
   if (!session?.access_token) {
@@ -79,7 +401,8 @@ async function api(path, opts = {}) {
   return d;
 }
 
-async function apiForm(path, formData) {
+function apiForm(path, formData) { return trackApiRequest(apiFormRequest(path, formData)); }
+async function apiFormRequest(path, formData) {
   const { data: { session } } = await supabase.auth.getSession();
   if (!session?.access_token) throw new Error("Please sign in again.");
   const r = await fetch(API_URL + path, { method:"POST", headers:{Authorization:`Bearer ${session.access_token}`}, body:formData });
@@ -126,9 +449,11 @@ function page(name) {
     const section = $(`#${pageName}-page`);
     if (section) section.classList.toggle("hidden", pageName !== name);
   }
-  document.querySelectorAll(".nav-item[data-page]").forEach(x =>
-    x.classList.toggle("active", x.dataset.page === name)
-  );
+  document.querySelectorAll(".nav-item[data-page]").forEach(x => {
+    x.classList.toggle("active", x.dataset.page === name);
+    if (x.dataset.page === name) x.setAttribute("aria-current", "page"); else x.removeAttribute("aria-current");
+  });
+  closeMobileNav();
   if (name !== "overview") loadAdminPage(name);
 }
 
@@ -166,6 +491,13 @@ function roleWorkspaceSection() {
     const authoring = document.createElement("div");
     authoring.id = "teacher-authoring";
     authoring.innerHTML = `
+      <div class="workspace-tabs" role="tablist" aria-label="Teacher tools">
+        <button type="button" role="tab" class="workspace-tab active" id="teacher-tab-questions" data-teacher-tab="questions" aria-selected="true" aria-controls="teacher-panel-questions">Question bank</button>
+        <button type="button" role="tab" class="workspace-tab" id="teacher-tab-exams" data-teacher-tab="exams" aria-selected="false" aria-controls="teacher-panel-exams" tabindex="-1">Exam authoring</button>
+        <button type="button" role="tab" class="workspace-tab" id="teacher-tab-grading" data-teacher-tab="grading" aria-selected="false" aria-controls="teacher-panel-grading" tabindex="-1">Grading queue <span class="tab-badge" id="needs-grading-badge" hidden></span></button>
+        <button type="button" role="tab" class="workspace-tab" id="teacher-tab-materials" data-teacher-tab="materials" aria-selected="false" aria-controls="teacher-panel-materials" tabindex="-1">Materials &amp; assignments</button>
+      </div>
+      <div data-teacher-tab-panel="questions" id="teacher-panel-questions" role="tabpanel" aria-labelledby="teacher-tab-questions">
       <div class="section-heading lower"><div><h2>Question bank</h2><p class="muted">Create questions for the batches assigned to you.</p></div></div>
       <div class="form-card">
         <form id="teacher-question-form" class="form-grid">
@@ -183,6 +515,8 @@ function roleWorkspaceSection() {
       <div class="form-card"><h3>Import questions from CSV / XLSX</h3><p class="muted">Required column: question_text. Optional: question_type, topic, difficulty, default_marks, option_a through option_h, correct_answers, explanation. For MCQs, correct_answers uses labels such as A or A,C. Maximum 100 questions per file.</p><div class="form-grid"><div><label for="question-import-batch">Assigned batch</label><select id="question-import-batch"><option value="">Select batch</option></select></div><div><label for="question-import-file">CSV or XLSX file</label><input id="question-import-file" type="file" accept=".csv,.xlsx"></div><div><button class="btn btn-primary" type="button" id="import-questions-button">Import questions</button></div></div><p id="question-import-message" class="message"></p></div>
       <div class="table-card"><div class="table-heading"><h3>My questions</h3></div><div class="table-scroll"><table><thead><tr><th>Question</th><th>Type</th><th>Topic</th><th>Difficulty</th><th>Marks</th></tr></thead><tbody id="teacher-question-list"><tr><td colspan="5">Loading…</td></tr></tbody></table></div></div>
 
+      </div>
+      <div data-teacher-tab-panel="exams" id="teacher-panel-exams" role="tabpanel" aria-labelledby="teacher-tab-exams" class="hidden">
       <div class="section-heading lower"><div><h2>Exam builder</h2><p class="muted">Create a draft or scheduled exam for one of your assigned batches.</p></div></div>
       <div class="form-card">
         <form id="teacher-exam-form" class="form-grid">
@@ -199,10 +533,14 @@ function roleWorkspaceSection() {
         </form><p id="exam-form-message" class="message"></p>
       </div>
       <div class="table-card"><div class="table-heading"><h3>My exams</h3></div><div class="table-scroll"><table><thead><tr><th>Exam</th><th>Batch</th><th>Questions</th><th>Total marks</th><th>Schedule</th><th>Status</th><th>Action</th></tr></thead><tbody id="teacher-exam-list"><tr><td colspan="7">Loading…</td></tr></tbody></table></div></div>
+      </div>
+      <div data-teacher-tab-panel="grading" id="teacher-panel-grading" role="tabpanel" aria-labelledby="teacher-tab-grading" class="hidden">
       <div class="section-heading lower"><div><h2>Evaluation Centre</h2><p class="muted">Review submitted answers, award marks, add feedback and publish results.</p></div></div>
-      <div class="table-card"><div class="table-heading"><h3>Student submissions</h3></div><div class="table-scroll"><table><thead><tr><th>Student</th><th>Exam</th><th>Batch</th><th>Submitted</th><th>Status</th><th>Score</th><th>Action</th></tr></thead><tbody id="teacher-evaluation-list"><tr><td colspan="7">Loading…</td></tr></tbody></table></div></div>
+      <div class="table-card"><div class="table-heading"><h3>Student submissions</h3><p class="muted" id="grading-summary" role="status"></p></div><div class="table-scroll"><table><thead><tr><th>Student</th><th>Exam</th><th>Batch</th><th>Submitted</th><th>Status</th><th>Score</th><th>Action</th></tr></thead><tbody id="teacher-evaluation-list"><tr><td colspan="7">Loading…</td></tr></tbody></table></div></div>
       <div id="teacher-evaluation-panel" class="hidden"></div>
 
+      </div>
+      <div data-teacher-tab-panel="materials" id="teacher-panel-materials" role="tabpanel" aria-labelledby="teacher-tab-materials" class="hidden">
       <div class="section-heading lower"><div><h2>Study materials</h2><p class="muted">Upload worksheets, notes and PDFs for your assigned batches.</p></div></div>
       <div class="form-card"><form id="teacher-material-form" class="form-grid">
         <div><label for="material-title">Material title</label><input id="material-title" required maxlength="180" placeholder="e.g. Algebra worksheet 1"></div>
@@ -223,6 +561,7 @@ function roleWorkspaceSection() {
       </form><p id="teacher-assignment-message" class="message"></p></div>
       <div class="table-card"><div class="table-heading"><h3>Published assignments</h3></div><div class="table-scroll"><table><thead><tr><th>Assignment</th><th>Batch</th><th>Due</th><th>Status</th><th>Submissions</th></tr></thead><tbody id="teacher-assignment-list"><tr><td colspan="5">Loading…</td></tr></tbody></table></div></div>
       <div id="teacher-submissions-panel" class="hidden"></div>
+      </div>
     `;
     section.append(authoring);
   } else if (profile?.role === "student") {
@@ -369,7 +708,9 @@ async function loadStudentResult(attemptId) {
       }
       panel.append(item);
     });
+    renderMath(panel);
     panel.scrollIntoView({behavior:"smooth",block:"start"});
+    focusPanelHeading(panel);
   }catch(error){panel.replaceChildren();const message=document.createElement("p");message.className="message";message.textContent=error.message;panel.append(message);}
 }
 
@@ -381,22 +722,77 @@ async function startStudentExam(examId) {
   }catch(error){alert(error.message);}
 }
 
+let examDirty = new Set();
+let examSaving = new Set();
+let examSaveTimers = new Map();
+let examTimeWarnings = { five: false, one: false };
+
+function examAnswerSnapshot(card) {
+  const selected = Array.from(card.querySelectorAll('input[type="radio"]:checked,input[type="checkbox"]:checked')).map(x => x.value).sort();
+  return JSON.stringify([card.querySelector(".student-answer-text")?.value || "", selected]);
+}
+function examCardHasAnswer(card) {
+  return Boolean(card.querySelector("input:checked") || (card.querySelector(".student-answer-text")?.value || "").trim());
+}
+function updateExamSaveIndicator() {
+  const indicator = $("#exam-save-indicator");
+  if (indicator) {
+    let text = "All answers saved", state = "saved";
+    if (examSaving.size) { text = "Saving…"; state = "saving"; }
+    else if (examDirty.size) { text = "Unsaved changes (" + examDirty.size + ")"; state = "dirty"; }
+    indicator.textContent = text; indicator.dataset.state = state;
+  }
+  const cards = Array.from(document.querySelectorAll("#student-attempt-panel .student-question"));
+  document.querySelectorAll("#exam-question-nav button").forEach(button => {
+    const card = cards.find(c => c.dataset.questionId === button.dataset.questionId);
+    if (!card) return;
+    const answered = examCardHasAnswer(card), unsaved = examDirty.has(card.dataset.questionId);
+    button.classList.toggle("answered", answered);
+    button.classList.toggle("unsaved", unsaved);
+    button.setAttribute("aria-label", "Question " + button.textContent + (answered ? ", answered" : ", not answered") + (unsaved ? ", unsaved changes" : ""));
+  });
+  const count = $("#exam-answered-count");
+  if (count) count.textContent = cards.filter(examCardHasAnswer).length + " of " + cards.length + " answered";
+}
+function scheduleExamAutosave(card, delay) {
+  const id = card.dataset.questionId;
+  examDirty.add(id);
+  const status = card.querySelector(".student-save-status");
+  if (status) status.textContent = "Unsaved changes";
+  clearTimeout(examSaveTimers.get(id));
+  examSaveTimers.set(id, setTimeout(() => { examSaveTimers.delete(id); saveStudentAnswer(card); }, delay));
+  updateExamSaveIndicator();
+}
+window.addEventListener("beforeunload", event => {
+  if (activeStudentAttempt && (examDirty.size || examSaving.size)) { event.preventDefault(); event.returnValue = ""; }
+});
+
 function renderStudentAttempt(attempt) {
   stopStudentExamTimer();
+  examSaveTimers.forEach(timer => clearTimeout(timer));
+  examDirty = new Set(); examSaving = new Set(); examSaveTimers = new Map(); examTimeWarnings = { five: false, one: false };
   const panel=$("#student-attempt-panel");
   panel.classList.remove("hidden");
   panel.replaceChildren();
   const heading=document.createElement("div");heading.className="section-heading lower";
-  const title=document.createElement("h2");title.textContent=attempt.title||"Exam in progress";
-  const timer=document.createElement("strong");timer.id="student-exam-countdown";timer.className="exam-countdown";
-  heading.append(title,timer);panel.append(heading);
-  const info=document.createElement("p");info.className="muted";info.textContent="Your answers are saved when you select Save answer. Submit when you have finished.";panel.append(info);
+  const title=document.createElement("h2");title.textContent=attempt.title||"Exam in progress";title.tabIndex=-1;
+  heading.append(title);panel.append(heading);
+  const bar=document.createElement("div");bar.className="exam-sticky-bar";bar.setAttribute("role","region");bar.setAttribute("aria-label","Exam timer and progress");
+  const barTop=document.createElement("div");barTop.className="exam-sticky-top";
+  const timer=document.createElement("strong");timer.id="student-exam-countdown";timer.className="exam-countdown";timer.setAttribute("role","timer");
+  const answered=document.createElement("span");answered.id="exam-answered-count";answered.className="exam-answered-count";
+  const indicator=document.createElement("span");indicator.id="exam-save-indicator";indicator.className="exam-save-indicator";indicator.setAttribute("role","status");
+  barTop.append(timer,answered,indicator);
+  const nav=document.createElement("nav");nav.id="exam-question-nav";nav.className="exam-question-nav";nav.setAttribute("aria-label","Question navigator");
+  const timeAlert=document.createElement("p");timeAlert.id="exam-time-alert";timeAlert.className="exam-time-alert";timeAlert.setAttribute("aria-live","assertive");
+  bar.append(barTop,nav,timeAlert);panel.append(bar);
+  const info=document.createElement("p");info.className="muted";info.textContent="Answers save automatically a moment after you change them, and you can still select Save answer at any time. Use the numbered buttons to jump between questions. Submit when you have finished.";panel.append(info);
   (attempt.questions||[]).forEach((q,index)=>{
     const card=document.createElement("article");card.className="table-card student-question";
-    card.dataset.questionId=q.exam_question_id;
+    card.dataset.questionId=q.exam_question_id;card.id="exam-question-"+(index+1);
     const inner=document.createElement("div");inner.className="student-question-inner";
     const h=document.createElement("h3");h.textContent=`Question ${index+1} · ${q.marks} marks`;
-    const prompt=document.createElement("p");prompt.textContent=q.question_text;
+    const prompt=document.createElement("p");prompt.className="student-question-text";prompt.textContent=q.question_text;
     inner.append(h,prompt);
     if(["mcq","multiple_select"].includes(q.question_type)){
       (q.options||[]).forEach(option=>{
@@ -404,18 +800,30 @@ function renderStudentAttempt(attempt) {
         const input=document.createElement("input");input.type=q.question_type==="mcq"?"radio":"checkbox";
         input.name="answer-"+q.exam_question_id;input.value=option.id;
         input.checked=(q.selected_option_ids||[]).includes(option.id);
-        label.append(input,document.createTextNode(` ${option.label}. ${option.text}`));inner.append(label);
+        const optionText=document.createElement("span");optionText.textContent=` ${option.label}. ${option.text}`;
+        label.append(input,optionText);inner.append(label);
       });
     }else{
-      const answer=document.createElement("textarea");answer.className="student-answer-text";answer.rows=3;answer.maxLength=8000;answer.placeholder=q.question_type==="numerical"?"Enter your numerical answer":"Write your answer";answer.value=q.answer||"";
-      inner.append(answer);
+      const answerId="exam-answer-"+(index+1);
+      const answerLabel=document.createElement("label");answerLabel.className="sr-only";answerLabel.htmlFor=answerId;answerLabel.textContent="Your answer to question "+(index+1);
+      const answer=document.createElement("textarea");answer.id=answerId;answer.className="student-answer-text";answer.rows=q.question_type==="numerical"?1:3;answer.maxLength=8000;answer.placeholder=q.question_type==="numerical"?"Enter your numerical answer":"Write your answer";answer.value=q.answer||"";
+      if(q.question_type==="numerical")answer.inputMode="decimal";
+      inner.append(answerLabel,answer);
       if(["short_answer","long_answer","numerical"].includes(q.question_type)){
         const note=document.createElement("small");note.className="muted";note.textContent="This answer will be reviewed by your teacher.";inner.append(note);
       }
     }
-    const status=document.createElement("p");status.className="student-save-status muted";status.textContent=q.answer||(q.selected_option_ids||[]).length?"Saved answer available":"Not saved yet";
+    const status=document.createElement("p");status.className="student-save-status muted";status.setAttribute("aria-live","polite");status.textContent=q.answer||(q.selected_option_ids||[]).length?"Saved answer available":"Not answered yet";
     const save=document.createElement("button");save.type="button";save.className="btn btn-primary btn-small student-save-answer";save.textContent="Save answer";
     inner.append(save,status);card.append(inner);panel.append(card);
+    card.addEventListener("change",event=>{
+      if(event.target.matches('input[type="radio"],input[type="checkbox"]'))scheduleExamAutosave(card,400);
+      else if(event.target.matches(".student-answer-text")&&examDirty.has(card.dataset.questionId))scheduleExamAutosave(card,0);
+    });
+    card.addEventListener("input",event=>{if(event.target.matches(".student-answer-text"))scheduleExamAutosave(card,1500);});
+    const pill=document.createElement("button");pill.type="button";pill.textContent=String(index+1);pill.dataset.questionId=q.exam_question_id;
+    pill.addEventListener("click",()=>{card.scrollIntoView({behavior:"smooth",block:"center"});(card.querySelector("input, textarea")||h).focus({preventScroll:true});});
+    nav.append(pill);
   });
   const submit=document.createElement("button");submit.type="button";submit.id="student-submit-exam";submit.className="btn btn-primary";submit.textContent="Submit exam";
   panel.append(submit);
@@ -424,25 +832,41 @@ function renderStudentAttempt(attempt) {
   const tick=()=>{
     const remaining=durationEnd-Date.now();
     timer.textContent="Time left: "+formatRemaining(remaining);
+    if(remaining<=300000&&!examTimeWarnings.five){examTimeWarnings.five=true;bar.classList.add("warning");timeAlert.textContent="5 minutes left. Your answers are saving automatically.";}
+    if(remaining<=60000&&!examTimeWarnings.one){examTimeWarnings.one=true;bar.classList.add("critical");timeAlert.textContent="1 minute left. The exam will be submitted automatically when time runs out.";}
     if(remaining<=0){stopStudentExamTimer();submitStudentExam(true);}
   };
   tick();studentExamTimer=setInterval(tick,1000);
+  updateExamSaveIndicator();
+  renderMath(panel);
   panel.scrollIntoView({behavior:"smooth",block:"start"});
+  title.focus({preventScroll:true});
 }
 
 async function saveStudentAnswer(card) {
+  if(!activeStudentAttempt)return false;
   const questionId=card.dataset.questionId;
+  clearTimeout(examSaveTimers.get(questionId));examSaveTimers.delete(questionId);
+  if(examSaving.has(questionId)&&card._examSave){await card._examSave;}
+  if(!activeStudentAttempt)return false;
+  const snapshot=examAnswerSnapshot(card);
   const inputs=Array.from(card.querySelectorAll('input[type="radio"]:checked,input[type="checkbox"]:checked'));
   const textAnswer=card.querySelector(".student-answer-text")?.value||"";
   const button=card.querySelector(".student-save-answer"),status=card.querySelector(".student-save-status");
-  button.disabled=true;status.textContent="Saving…";
-  try{
-    await api(`/api/student/attempts/${encodeURIComponent(activeStudentAttempt.id)}/answers`,{
-      method:"POST",body:JSON.stringify({exam_question_id:questionId,answer_text:textAnswer,selected_option_ids:inputs.map(x=>x.value)})
-    });
-    status.textContent="Answer saved.";return true;
-  }catch(error){status.textContent=error.message;return false;}
-  finally{button.disabled=false;}
+  examSaving.add(questionId);button.disabled=true;status.textContent="Saving…";updateExamSaveIndicator();
+  const run=(async()=>{
+    try{
+      await api(`/api/student/attempts/${encodeURIComponent(activeStudentAttempt.id)}/answers`,{
+        method:"POST",body:JSON.stringify({exam_question_id:questionId,answer_text:textAnswer,selected_option_ids:inputs.map(x=>x.value)})
+      });
+      if(examAnswerSnapshot(card)===snapshot){examDirty.delete(questionId);status.textContent="Saved";}
+      else status.textContent="Unsaved changes";
+      return true;
+    }catch(error){examDirty.add(questionId);status.textContent=error.message;return false;}
+    finally{examSaving.delete(questionId);button.disabled=false;updateExamSaveIndicator();}
+  })();
+  card._examSave=run;
+  return run;
 }
 
 async function submitStudentExam(auto=false) {
@@ -466,7 +890,7 @@ async function submitStudentExam(auto=false) {
       ?"Your objective answers were scored. Numerical and written answers are waiting for teacher evaluation."
       :result.result_published?`Your score: ${result.marks_obtained} / ${result.total_marks}`:"Your answers were submitted. Results will be shown when published.";
     message.append(heading,details);panel.append(message);
-    activeStudentAttempt=null;
+    activeStudentAttempt=null;examDirty.clear();examSaving.clear();
     await loadStudentExams();
   }catch(error){alert(error.message);if(submit)submit.disabled=false;}
 }
@@ -478,9 +902,10 @@ async function loadTeacherEvaluations() {
     const result=await api("/api/teacher/evaluations");
     body.replaceChildren();
     const rows=result.evaluations||[];
+    updateGradingSummary(rows);
     if(!rows.length){const row=body.insertRow();const cell=row.insertCell();cell.colSpan=7;cell.textContent="No student submissions are waiting for evaluation.";return;}
     rows.forEach(item=>{
-      const row=body.insertRow();
+      const row=body.insertRow();row.dataset.gradingState=evaluationState(item);
       [item.student_name,item.exam_title,item.batch_name,item.submitted_at?new Date(item.submitted_at).toLocaleString():"—",item.attempt_status,
        item.marks_obtained==null?"Pending":`${item.marks_obtained} / ${item.total_marks}`].forEach(value=>{const cell=row.insertCell();cell.textContent=value??"—";});
       const action=row.insertCell();
@@ -515,14 +940,16 @@ async function openTeacherEvaluation(attemptId) {
         card.append(list);
       }
       const answer=document.createElement("div");answer.className="evaluation-answer";
-      answer.textContent=q.answer_text||((q.selected_option_ids||"")?"Selected option IDs: "+q.selected_option_ids:"No answer submitted");
+      const selectedIds=Array.isArray(q.selected_option_ids)?q.selected_option_ids:String(q.selected_option_ids||"").split(/[\s,]+/).filter(Boolean);
+      const selectedLabels=selectedIds.map(id=>{const o=(q.options||[]).find(x=>String(x.id)===String(id));return o?o.label+". "+o.text:String(id);});
+      answer.textContent=q.answer_text||(selectedLabels.length?"Student selected: "+selectedLabels.join("; "):"No answer submitted");
       card.append(answer);
       if(["numerical","short_answer","long_answer"].includes(q.question_type)){
         const grade=document.createElement("div");grade.className="evaluation-grade-fields";
         const label=document.createElement("label");label.textContent=`Marks awarded (0–${q.marks})`;
-        const input=document.createElement("input");input.type="number";input.min="0";input.max=String(q.marks);input.step="0.25";input.required=true;input.value=q.marks_awarded==null?"":String(q.marks_awarded);input.dataset.questionId=q.exam_question_id;
+        const input=document.createElement("input");input.type="number";input.min="0";input.max=String(q.marks);input.step="0.25";input.required=true;input.value=q.marks_awarded==null?"":String(q.marks_awarded);input.dataset.questionId=q.exam_question_id;input.id="grade-marks-"+index;label.htmlFor=input.id;
         const feedbackLabel=document.createElement("label");feedbackLabel.textContent="Feedback for student";
-        const feedback=document.createElement("textarea");feedback.rows=2;feedback.maxLength=2000;feedback.value=q.teacher_feedback||"";feedback.dataset.feedbackFor=q.exam_question_id;feedback.placeholder="Explain what was correct and what can improve";
+        const feedback=document.createElement("textarea");feedback.rows=2;feedback.maxLength=2000;feedback.value=q.teacher_feedback||"";feedback.dataset.feedbackFor=q.exam_question_id;feedback.id="grade-feedback-"+index;feedbackLabel.htmlFor=feedback.id;feedback.placeholder="Explain what was correct and what can improve";
         grade.append(label,input,feedbackLabel,feedback);card.append(grade);
       }else{
         const score=document.createElement("p");score.className="muted";score.textContent=`Automatically awarded: ${q.marks_awarded??0} marks`;card.append(score);
@@ -544,7 +971,7 @@ async function openTeacherEvaluation(attemptId) {
     }else{
       const published=document.createElement("p");published.className="message";published.textContent="Result published to the student.";form.append(published);
     }
-    panel.append(form);panel.scrollIntoView({behavior:"smooth",block:"start"});
+    panel.append(form);renderMath(panel);panel.scrollIntoView({behavior:"smooth",block:"start"});focusPanelHeading(panel);
   }catch(error){panel.replaceChildren();const message=document.createElement("p");message.className="message";message.textContent=error.message;panel.append(message);}
 }
 
@@ -588,6 +1015,7 @@ async function loadTeacherAuthoring() {
   addWorkspaceRow(questionBody,teacherWorkspaceQuestions.map(q=>[
     q.question_text,q.question_type,q.topic,q.difficulty,q.default_marks
   ]),"No questions yet. Create your first question above.",5);
+  renderMath(questionBody);
   refreshExamQuestionOptions();
 
   const examBody=$("#teacher-exam-list");
@@ -633,24 +1061,30 @@ async function loadLearningTasks(role){
   }
 }
 async function openTeacherSubmissions(id,title){
-  const panel=$("#teacher-submissions-panel");panel.classList.remove("hidden");panel.innerHTML="<div class='form-card'><h3>Submissions · "+title+"</h3><p>Loading student work…</p></div>";
-  try{const d=await api("/api/teacher/assignments/"+encodeURIComponent(id)+"/submissions");panel.innerHTML="<div class='form-card'><h3>Submissions · "+title+"</h3><div class='table-scroll'><table><thead><tr><th>Student</th><th>Submitted</th><th>Answer</th><th>Attachments</th><th>Marks</th><th>Feedback</th><th>Action</th></tr></thead><tbody id='teacher-submission-rows'></tbody></table></div></div>";
+  const panel=$("#teacher-submissions-panel");panel.classList.remove("hidden");panel.replaceChildren(safePanelCard("Submissions · "+(title||"Assignment"),"Loading student work…"));
+  try{const d=await api("/api/teacher/assignments/"+encodeURIComponent(id)+"/submissions");panel.replaceChildren(safePanelCard("Submissions · "+(title||"Assignment"),null,"<div class='table-scroll'><table><thead><tr><th>Student</th><th>Submitted</th><th>Answer</th><th>Attachments</th><th>Marks</th><th>Feedback</th><th>Action</th></tr></thead><tbody id='teacher-submission-rows'></tbody></table></div>"));focusPanelHeading(panel);
     const body=$("#teacher-submission-rows");(d.submissions||[]).forEach(s=>{const tr=body.insertRow();[s.student_name,s.submitted_at?new Date(s.submitted_at).toLocaleString():"—",s.answer_text||"—"].forEach(v=>{const td=tr.insertCell();td.textContent=v;});
       const files=body.rows[body.rows.length-1].insertCell();(d.attachments||[]).filter(f=>f.submission_id===s.submission_id).forEach(f=>{const b=document.createElement("button");b.className="btn btn-secondary btn-small";b.textContent=f.file_name;b.addEventListener("click",()=>downloadPortalFile("/api/submissions/"+s.submission_id+"/attachments/"+f.id+"/download",f.file_name).catch(e=>alert(e.message)));files.append(b);});
-      const marks=tr.insertCell(),mi=document.createElement("input");mi.type="number";mi.min="0";mi.step="0.5";mi.max=d.assignment.max_marks??"";mi.value=s.marks_awarded??"";marks.append(mi);
-      const feedback=tr.insertCell(),fi=document.createElement("textarea");fi.rows=2;fi.value=s.teacher_feedback||"";feedback.append(fi);
-      const action=tr.insertCell(),btn=document.createElement("button");btn.className="btn btn-primary btn-small";btn.textContent="Save grade";btn.addEventListener("click",async()=>{try{await api("/api/teacher/submissions/"+s.submission_id+"/grade",{method:"POST",body:JSON.stringify({marks_awarded:Number(mi.value),teacher_feedback:fi.value})});btn.textContent="Saved";}catch(e){alert(e.message);}});action.append(btn);
+      const marks=tr.insertCell(),mi=document.createElement("input");mi.type="number";mi.min="0";mi.step="0.5";mi.max=d.assignment.max_marks??"";mi.value=s.marks_awarded??"";mi.setAttribute("aria-label","Marks for "+(s.student_name||"student"));marks.append(mi);
+      const feedback=tr.insertCell(),fi=document.createElement("textarea");fi.rows=2;fi.value=s.teacher_feedback||"";fi.setAttribute("aria-label","Feedback for "+(s.student_name||"student"));feedback.append(fi);
+      const action=tr.insertCell(),btn=document.createElement("button");btn.className="btn btn-primary btn-small";btn.textContent="Save grade";btn.addEventListener("click",async()=>{btn.disabled=true;btn.textContent="Saving…";try{await api("/api/teacher/submissions/"+s.submission_id+"/grade",{method:"POST",body:JSON.stringify({marks_awarded:Number(mi.value),teacher_feedback:fi.value})});btn.textContent="Saved ✓";}catch(e){btn.textContent="Save grade";alert(e.message);}finally{btn.disabled=false;}});action.append(btn);
     });
     if(!body.children.length){const tr=body.insertRow(),td=tr.insertCell();td.colSpan=7;td.textContent="No student submissions yet.";}
   }catch(e){panel.textContent=e.message;}
 }
 function openStudentSubmission(a){
-  const panel=$("#student-submission-panel");panel.classList.remove("hidden");panel.innerHTML="<div class='form-card'><h3>Submit · "+a.title+"</h3><p class='muted'>"+(a.instructions||"Upload your completed worksheet or enter your answer below.")+"</p><form id='student-assignment-submit' class='form-grid' data-assignment-id='"+a.id+"'><div class='full'><label for='student-assignment-answer'>Answer / comments</label><textarea id='student-assignment-answer' rows='4' maxlength='8000'></textarea></div><div class='full'><label for='student-assignment-file'>Completed work (PDF, image, TXT or DOCX; max 12 MB)</label><input id='student-assignment-file' type='file' accept='.pdf,.jpg,.jpeg,.png,.webp,.txt,.docx'></div><div><button class='btn btn-primary' type='submit'>Submit assignment</button></div></form><p id='student-assignment-message' class='message'></p><p class='muted'>Current status: "+(a.submission_status||"Not submitted")+(a.teacher_feedback?" · Teacher feedback: "+a.teacher_feedback:"")+"</p></div>";
+  const panel=$("#student-submission-panel");panel.classList.remove("hidden");
+  const card=safePanelCard("Submit · "+(a.title||"Assignment"));
+  const intro=document.createElement("p");intro.className="muted preserve-lines";intro.textContent=a.instructions||"Upload your completed worksheet or enter your answer below.";card.append(intro);
+  const form=document.createElement("template");form.innerHTML="<form id='student-assignment-submit' class='form-grid'><div class='full'><label for='student-assignment-answer'>Answer / comments</label><textarea id='student-assignment-answer' rows='4' maxlength='8000'></textarea></div><div class='full'><label for='student-assignment-file'>Completed work (PDF, image, TXT or DOCX; max 12 MB)</label><input id='student-assignment-file' type='file' accept='.pdf,.jpg,.jpeg,.png,.webp,.txt,.docx'></div><div><button class='btn btn-primary' type='submit'>Submit assignment</button></div></form><p id='student-assignment-message' class='message' role='status'></p>";card.append(form.content);
+  card.querySelector("#student-assignment-submit").dataset.assignmentId=String(a.id??"");
+  const status=document.createElement("p");status.className="muted";status.textContent="Current status: "+(a.submission_status||"Not submitted")+(a.teacher_feedback?" · Teacher feedback: "+a.teacher_feedback:"");card.append(status);
+  panel.replaceChildren(card);renderMath(panel,{inlineDollar:false});panel.scrollIntoView({behavior:"smooth",block:"start"});focusPanelHeading(panel);
 }
 
 async function loadTeacherLeaves(){
   const body=$("#teacher-leave-list");if(!body)return;
-  try{const d=await api("/api/teacher/leaves");body.replaceChildren();(d.leaves||[]).forEach(x=>{const tr=body.insertRow();[x.start_date+" – "+x.end_date,x.leave_type,x.reason,x.status].forEach(v=>addCell(tr,v));const td=tr.insertCell();if(x.status==="pending"){const b=document.createElement("button");b.className="btn btn-secondary btn-small";b.textContent="Cancel";b.addEventListener("click",async()=>{try{await api("/api/teacher/leaves/"+x.id+"/cancel",{method:"POST"});await loadTeacherLeaves();}catch(e){alert(e.message);}});td.append(b);}else td.textContent=x.review_note||"—";});if(!body.children.length){const tr=body.insertRow();const td=tr.insertCell();td.colSpan=5;td.textContent="No leave requests yet.";}}catch(e){body.innerHTML="<tr><td colspan='5'>"+e.message+"</td></tr>";}
+  try{const d=await api("/api/teacher/leaves");body.replaceChildren();(d.leaves||[]).forEach(x=>{const tr=body.insertRow();[x.start_date+" – "+x.end_date,x.leave_type,x.reason,x.status].forEach(v=>addCell(tr,v));const td=tr.insertCell();if(x.status==="pending"){const b=document.createElement("button");b.className="btn btn-secondary btn-small";b.textContent="Cancel";b.addEventListener("click",async()=>{if(!confirm("Cancel this leave request?"))return;b.disabled=true;try{await api("/api/teacher/leaves/"+x.id+"/cancel",{method:"POST"});await loadTeacherLeaves();}catch(e){alert(e.message);b.disabled=false;}});td.append(b);}else td.textContent=x.review_note||"—";});if(!body.children.length){const tr=body.insertRow();const td=tr.insertCell();td.colSpan=5;td.textContent="No leave requests yet.";}}catch(e){body.replaceChildren();const tr=body.insertRow(),td=tr.insertCell();td.colSpan=5;td.textContent=e.message;}
 }
 async function loadStudentClassProgress(){
   const target=$("#student-class-progress"),badges=$("#student-achievement-badges");if(!target||!badges)return;
@@ -684,8 +1118,8 @@ function buildRoleSidebarNavigation(role, section) {
   entries.forEach(([glyph,label,selector],index)=>{const source=section.querySelector(selector);if(!source)return;
     const target=selector==="#role-overview"?source:(source.closest(".table-card, .form-card")||source);
     if(!target.id)target.id="role-nav-section-"+index;
-    const link=document.createElement("a");link.className="nav-item"+(index===0?" active":"");link.href="#"+target.id;link.innerHTML="<span>"+glyph+"</span> "+label;
-    link.addEventListener("click",event=>{event.preventDefault();nav.querySelectorAll(".nav-item").forEach(item=>item.classList.remove("active"));link.classList.add("active");target.scrollIntoView({behavior:"smooth",block:"start"});});nav.append(link);
+    const link=document.createElement("a");link.className="nav-item"+(index===0?" active":"");link.href="#"+target.id;const icon=document.createElement("span");icon.setAttribute("aria-hidden","true");icon.textContent=glyph;link.append(icon," "+label);if(index===0)link.setAttribute("aria-current","page");
+    link.addEventListener("click",event=>{event.preventDefault();nav.querySelectorAll(".nav-item").forEach(item=>item.classList.remove("active"));link.classList.add("active");nav.querySelectorAll(".nav-item").forEach(item=>item.removeAttribute("aria-current"));link.setAttribute("aria-current","page");closeMobileNav();revealWorkspaceTarget(target);});nav.append(link);
   });
 }
 async function loadRoleWorkspace(role) {
@@ -725,7 +1159,7 @@ async function loadRoleWorkspace(role) {
     (materials.materials||[]).forEach(item=>{const tr=materialBody.insertRow();const title=tr.insertCell();title.textContent=item.title;const file=tr.insertCell(),download=document.createElement("button");download.className="btn btn-secondary btn-small";download.textContent="Download "+item.file_name;download.addEventListener("click",()=>downloadPortalFile("/api/materials/"+item.id+"/download",item.file_name).catch(e=>alert(e.message)));file.append(download);[item.description,item.created_at?new Date(item.created_at).toLocaleDateString():"—"].forEach(v=>{const td=tr.insertCell();td.textContent=v||"—";});});
     if(!materialBody.children.length){const tr=materialBody.insertRow(),td=tr.insertCell();td.colSpan=4;td.textContent="No study materials available.";}
 
-    const liveBody=$("#my-live-list");liveBody.replaceChildren();(live.live_classes||[]).forEach(item=>{const tr=liveBody.insertRow();[item.title,item.batch_name||item.batch_id||item.class_id,item.starts_at?new Date(item.starts_at).toLocaleString():"—",item.status].forEach(v=>{const td=tr.insertCell();td.textContent=v??"—";});const meeting=tr.insertCell();meeting.append(safeMeetingLink(item.meeting_url));const actions=tr.insertCell();if(role==="teacher"){const attendance=document.createElement("button");attendance.className="btn btn-secondary btn-small";attendance.textContent="Mark attendance";attendance.addEventListener("click",()=>openTeacherAttendance(item.id,item.title));actions.append(attendance);const status=document.createElement("select");status.className="status-select";status.style.marginLeft="5px";[["scheduled","Scheduled"],["live","Live"],["completed","Completed"],["cancelled","Cancelled"]].forEach(([v,l])=>{const o=document.createElement("option");o.value=v;o.textContent=l;status.append(o);});status.value=item.status;status.addEventListener("change",async()=>{try{await api("/api/teacher/live-classes/"+encodeURIComponent(item.id)+"/status",{method:"PATCH",body:JSON.stringify({status:status.value})});await loadRoleWorkspace("teacher");}catch(e){alert(e.message);status.value=item.status;}});actions.append(status);}else actions.textContent=item.teacher_name||"—";});if(!liveBody.children.length){const tr=liveBody.insertRow(),td=tr.insertCell();td.colSpan=6;td.textContent="No scheduled classes available."; }
+    const liveBody=$("#my-live-list");liveBody.replaceChildren();(live.live_classes||[]).forEach(item=>{const tr=liveBody.insertRow();[item.title,item.batch_name||item.batch_id||item.class_id,item.starts_at?new Date(item.starts_at).toLocaleString():"—",item.status].forEach(v=>{const td=tr.insertCell();td.textContent=v??"—";});const meeting=tr.insertCell();meeting.append(safeMeetingLink(item.meeting_url));const actions=tr.insertCell();if(role==="teacher"){const attendance=document.createElement("button");attendance.className="btn btn-secondary btn-small";attendance.textContent="Mark attendance";attendance.addEventListener("click",()=>openTeacherAttendance(item.id,item.title));actions.append(attendance);const status=document.createElement("select");status.className="status-select";status.style.marginLeft="5px";[["scheduled","Scheduled"],["live","Live"],["completed","Completed"],["cancelled","Cancelled"]].forEach(([v,l])=>{const o=document.createElement("option");o.value=v;o.textContent=l;status.append(o);});status.value=item.status;status.setAttribute("aria-label","Status for "+(item.title||"class"));status.addEventListener("change",async()=>{if(status.value==="cancelled"&&!confirm("Cancel this class? Students will see it as cancelled.")){status.value=item.status;return;}status.disabled=true;try{await api("/api/teacher/live-classes/"+encodeURIComponent(item.id)+"/status",{method:"PATCH",body:JSON.stringify({status:status.value})});await loadRoleWorkspace("teacher");}catch(e){alert(e.message);status.value=item.status;status.disabled=false;}});actions.append(status);}else actions.textContent=item.teacher_name||"—";});if(!liveBody.children.length){const tr=liveBody.insertRow(),td=tr.insertCell();td.colSpan=6;td.textContent="No scheduled classes available."; }
 
     if (role === "teacher") {
       const leavePanel=document.createElement("div");
@@ -750,6 +1184,7 @@ async function loadRoleWorkspace(role) {
       progressPanel.className="table-card student-progress-panel";
       progressPanel.innerHTML="<div class='table-heading'><div><h3>Student progress</h3><p class='muted'>Your class completion and learning milestones</p></div></div><div id='student-class-progress'><p class='muted'>Loading progress…</p></div><div class='table-heading'><h3>Achievement badges</h3></div><div id='student-achievement-badges' class='student-achievement-grid'></div>";
       $("#student-progress-slot").append(progressPanel);
+      renderNextClassSpotlight(live.live_classes||[]);
       await loadStudentClassProgress();
       await loadStudentExams();
       await loadLearningTasks("student");
@@ -917,6 +1352,10 @@ async function loadTeachers() {
       });
 
       select.addEventListener("change", async () => {
+        if (select.value === "inactive" && !confirm("Deactivate " + (t.full_name || "this teacher") + "? They will no longer be able to sign in.")) {
+          select.value = t.status;
+          return;
+        }
         select.disabled = true;
 
         try {
@@ -1053,6 +1492,10 @@ function addStatusSelect(parent, current, values, save) {
     select.append(option);
   });
   select.addEventListener("change", async () => {
+    if (["inactive", "completed"].includes(select.value) && !confirm("Change status to " + select.value + "? This removes it from active use.")) {
+      select.value = current;
+      return;
+    }
     select.disabled = true;
     try { await save(select.value); await loadAdminPage(document.querySelector(".nav-item.active")?.dataset.page); }
     catch (error) { alert(error.message); select.disabled = false; }
@@ -1224,7 +1667,7 @@ async function loadAssignments() {
   a.assignments.forEach(item=>{
     const row=body.insertRow(); addCell(row,item.teacher_name); addCell(row,item.class_name || "—"); addCell(row,item.subject_name || "—");
     const action=row.insertCell(); const btn=document.createElement("button"); btn.className="btn btn-danger btn-small"; btn.textContent="Remove";
-    btn.addEventListener("click",async()=>{if(!confirm("Remove this teacher assignment?"))return;try{await api(`/api/teacher-assignments/${item.id}`,{method:"DELETE"});await loadAssignments();}catch(e){alert(e.message);}});
+    btn.addEventListener("click",async()=>{if(!confirm("Remove this teacher assignment?"))return;btn.disabled=true;try{await api(`/api/teacher-assignments/${item.id}`,{method:"DELETE"});await loadAssignments();}catch(e){alert(e.message);}});
     action.append(btn);
   });
   if (!a.assignments.length) { const row=body.insertRow(); const td=addCell(row,"No teacher assignments yet."); td.colSpan=4; }
@@ -1274,7 +1717,7 @@ async function loadAdminTeacherLeaves(){
       actions.append(approve,reject);
     }
     if(!body.children.length){const tr=body.insertRow(),td=tr.insertCell();td.colSpan=5;td.textContent="No teacher leave requests."; }
-  }catch(e){body.innerHTML="<tr><td colspan='5'>"+e.message+"</td></tr>";}
+  }catch(e){body.replaceChildren();const tr=body.insertRow(),td=tr.insertCell();td.colSpan=5;td.textContent=e.message;}
 }
 let examMonitoringRows = [];
 
@@ -1347,7 +1790,7 @@ async function loadAdminLiveClasses(){
  }catch(e){body.replaceChildren();const tr=body.insertRow(),td=tr.insertCell();td.colSpan=9;td.textContent=e.message;}
 }
 async function loadAdminLiveAttendance(id,title){const panel=$("#admin-live-attendance"),body=$("#admin-live-attendance-list");panel.classList.remove("hidden");$("#admin-live-attendance-title").textContent="Attendance · "+title;body.innerHTML="<tr><td colspan=\"4\">Loading…</td></tr>";try{const d=await api("/api/admin/live-classes/"+encodeURIComponent(id)+"/attendance");body.replaceChildren();(d.students||[]).forEach(s=>{const tr=body.insertRow();[s.student_name,s.email,s.attendance_status||"Not marked",s.marked_by_name||"—"].forEach(v=>{const td=tr.insertCell();td.textContent=v;});});if(!body.children.length){const tr=body.insertRow(),td=tr.insertCell();td.colSpan=4;td.textContent="No active students enrolled in this batch.";}}catch(e){body.textContent=e.message;}}
-async function openTeacherAttendance(id,title){let panel=$("#teacher-attendance-panel");if(!panel){panel=document.createElement("div");panel.id="teacher-attendance-panel";panel.className="form-card";$("#my-live-list").closest(".table-card").after(panel);}panel.innerHTML="<h3>Attendance · "+title+"</h3><p class=\"muted\">Choose Present, Late, Absent or Excused for each actively enrolled student.</p><div class=\"table-scroll\"><table><thead><tr><th>Student</th><th>Email</th><th>Attendance</th></tr></thead><tbody id=\"teacher-attendance-roster\"><tr><td colspan=\"3\">Loading…</td></tr></tbody></table></div><button id=\"save-teacher-attendance\" class=\"btn btn-primary\" type=\"button\" data-class-id=\""+id+"\">Save attendance</button><p id=\"teacher-attendance-message\" class=\"message\"></p>";try{const d=await api("/api/teacher/live-classes/"+encodeURIComponent(id)+"/attendance"),body=$("#teacher-attendance-roster");body.replaceChildren();(d.students||[]).forEach(s=>{const tr=body.insertRow();[s.student_name,s.email].forEach(v=>{const td=tr.insertCell();td.textContent=v||"—";});const td=tr.insertCell(),sel=document.createElement("select");sel.className="status-select";sel.dataset.studentId=s.student_id;[["","Select status"],["present","Present"],["late","Late"],["absent","Absent"],["excused","Excused"]].forEach(([v,l])=>{const o=document.createElement("option");o.value=v;o.textContent=l;sel.append(o);});sel.value=s.attendance_status||"";td.append(sel);});if(!body.children.length){const tr=body.insertRow(),td=tr.insertCell();td.colSpan=3;td.textContent="No active students enrolled in this batch.";}}catch(e){panel.textContent=e.message;}}
+async function openTeacherAttendance(id,title){let panel=$("#teacher-attendance-panel");if(!panel){panel=document.createElement("div");panel.id="teacher-attendance-panel";panel.className="form-card";$("#my-live-list").closest(".table-card").after(panel);}panel.replaceChildren();const attendanceHeading=document.createElement("h3");attendanceHeading.tabIndex=-1;attendanceHeading.textContent="Attendance · "+(title||"Class");const attendanceBody=document.createElement("template");attendanceBody.innerHTML="<p class=\"muted\">Choose Present, Late, Absent or Excused for each actively enrolled student.</p><div class=\"attendance-bulk\"><button id=\"mark-all-present\" class=\"btn btn-secondary btn-small\" type=\"button\">Mark all present</button></div><div class=\"table-scroll\"><table><thead><tr><th>Student</th><th>Email</th><th>Attendance</th></tr></thead><tbody id=\"teacher-attendance-roster\"><tr><td colspan=\"3\">Loading…</td></tr></tbody></table></div><button id=\"save-teacher-attendance\" class=\"btn btn-primary\" type=\"button\">Save attendance</button><p id=\"teacher-attendance-message\" class=\"message\" role=\"status\"></p>";panel.append(attendanceHeading,attendanceBody.content);panel.querySelector("#save-teacher-attendance").dataset.classId=String(id);focusPanelHeading(panel);try{const d=await api("/api/teacher/live-classes/"+encodeURIComponent(id)+"/attendance"),body=$("#teacher-attendance-roster");body.replaceChildren();(d.students||[]).forEach(s=>{const tr=body.insertRow();[s.student_name,s.email].forEach(v=>{const td=tr.insertCell();td.textContent=v||"—";});const td=tr.insertCell(),sel=document.createElement("select");sel.className="status-select";sel.dataset.studentId=s.student_id;sel.setAttribute("aria-label","Attendance for "+(s.student_name||"student"));[["","Select status"],["present","Present"],["late","Late"],["absent","Absent"],["excused","Excused"]].forEach(([v,l])=>{const o=document.createElement("option");o.value=v;o.textContent=l;sel.append(o);});sel.value=s.attendance_status||"";td.append(sel);});if(!body.children.length){const tr=body.insertRow(),td=tr.insertCell();td.colSpan=3;td.textContent="No active students enrolled in this batch.";}}catch(e){panel.textContent=e.message;}}
 
 let inrUsdRate = null;
 let inrUsdRateFetchedAt = 0;
@@ -1425,22 +1868,24 @@ async function loadAdminFees(){
       const sel=document.createElement("select");sel.className="status-select";
       ["draft","published","archived"].forEach(v=>{const o=document.createElement("option");o.value=v;o.textContent=v;sel.append(o);});sel.value=p.public_status;
       const btn=document.createElement("button");btn.className="btn btn-secondary btn-small";btn.textContent="Save status";
-      btn.addEventListener("click",async()=>{btn.disabled=true;try{await api("/api/admin/fee-plans/"+encodeURIComponent(p.id)+"/status",{method:"PATCH",body:JSON.stringify({status:sel.value})});await loadAdminFees();}catch(e){alert(e.message);btn.disabled=false;}});
+      btn.addEventListener("click",async()=>{if(sel.value==="archived"&&sel.value!==p.public_status&&!confirm("Archive this fee plan? It will no longer be offered for new fee accounts."))return;btn.disabled=true;try{await api("/api/admin/fee-plans/"+encodeURIComponent(p.id)+"/status",{method:"PATCH",body:JSON.stringify({status:sel.value})});await loadAdminFees();}catch(e){alert(e.message);btn.disabled=false;}});
       action.append(sel,btn);
     });
     if(!plansBody.children.length){const tr=plansBody.insertRow(),td=tr.insertCell();td.colSpan=7;td.textContent="No fee plans created yet.";}
-    accountsBody.replaceChildren();
+    accountsBody.replaceChildren();let overdueCount=0,overdueBalance=0;
     (accounts.accounts||[]).forEach(a=>{
       const paid=Number(a.paid_paise||0),credit=Number(a.adjustment_credit_paise||0),balance=Math.max(0,Number(a.amount_due_paise)-paid-credit),status=a.status==="refunded"?"refunded":balance===0?"paid":a.due_date&&a.due_date<new Date().toISOString().slice(0,10)?"overdue":paid>0||credit>0?"partial":"pending";
-      const tr=accountsBody.insertRow();[a.student_name,a.description,rupees(a.amount_due_paise),rupees(paid),rupees(balance),a.due_date||"—",status].forEach(v=>addCell(tr,v));
+      const cur=a.currency_code||"INR";if(status==="overdue"){overdueCount++;overdueBalance+=balance;}
+      const tr=accountsBody.insertRow();tr.dataset.feeStatus=status;[a.student_name,a.description,formatFeeAmount(a.amount_due_paise,cur),formatFeeAmount(paid,cur),formatFeeAmount(balance,cur),a.due_date||"—",status].forEach(v=>addCell(tr,v));
       const action=tr.insertCell();
       const pay=document.createElement("button");pay.className="btn btn-primary btn-small";pay.textContent="Record payment";pay.disabled=balance<=0;
-      pay.addEventListener("click",async()=>{const value=prompt("Payment amount in INR. Outstanding: "+rupees(balance));if(value===null)return;const amount=Math.round(Number(value)*100);if(!Number.isSafeInteger(amount)||amount<=0){alert("Enter a valid positive amount.");return;}const method=prompt("Payment method: cash, bank_transfer, upi_manual or other","cash");if(!method)return;const reference=prompt("Transaction / bank reference (optional)","")||"";pay.disabled=true;try{const result=await api("/api/admin/fee-accounts/"+encodeURIComponent(a.id)+"/payments",{method:"POST",body:JSON.stringify({amount_paise:amount,payment_method:method,transaction_reference:reference})});alert("Payment recorded. Receipt: "+result.receipt_number);await loadAdminFees();}catch(e){alert(e.message);pay.disabled=false;}});
+      pay.addEventListener("click",async()=>{const value=prompt("Payment amount in "+cur+". Outstanding: "+formatFeeAmount(balance,cur));if(value===null)return;const amount=Math.round(Number(value)*100);if(!Number.isSafeInteger(amount)||amount<=0){alert("Enter a valid positive amount.");return;}const method=prompt("Payment method: cash, bank_transfer, upi_manual or other","cash");if(!method)return;const reference=prompt("Transaction / bank reference (optional)","")||"";if(!confirm("Record "+formatFeeAmount(amount,cur)+" by "+method+" for "+(a.student_name||"this student")+"?"))return;pay.disabled=true;try{const result=await api("/api/admin/fee-accounts/"+encodeURIComponent(a.id)+"/payments",{method:"POST",body:JSON.stringify({amount_paise:amount,payment_method:method,transaction_reference:reference})});alert("Payment recorded. Receipt: "+result.receipt_number);await loadAdminFees();}catch(e){alert(e.message);pay.disabled=false;}});
       const adj=document.createElement("button");adj.className="btn btn-secondary btn-small";adj.textContent="Adjustment / refund";
-      adj.addEventListener("click",async()=>{const type=prompt("Type: credit, debit, refund or waiver","credit");if(!type)return;const value=prompt("Adjustment amount in INR");if(value===null)return;const amount=Math.round(Number(value)*100),reason=prompt("Reason (required)");if(!Number.isSafeInteger(amount)||amount<=0||!reason)return;try{await api("/api/admin/fee-accounts/"+encodeURIComponent(a.id)+"/adjustments",{method:"POST",body:JSON.stringify({adjustment_type:type,amount_paise:amount,reason})});await loadAdminFees();}catch(e){alert(e.message);}});
+      adj.addEventListener("click",async()=>{const type=prompt("Type: credit, debit, refund or waiver","credit");if(!type)return;const value=prompt("Adjustment amount in "+cur);if(value===null)return;const amount=Math.round(Number(value)*100),reason=prompt("Reason (required)");if(!Number.isSafeInteger(amount)||amount<=0||!reason)return;if(!confirm("Apply a "+type+" of "+formatFeeAmount(amount,cur)+" to "+(a.student_name||"this account")+"?"))return;adj.disabled=true;try{await api("/api/admin/fee-accounts/"+encodeURIComponent(a.id)+"/adjustments",{method:"POST",body:JSON.stringify({adjustment_type:type,amount_paise:amount,reason})});await loadAdminFees();}catch(e){alert(e.message);adj.disabled=false;}});
       action.append(pay,adj);
     });
     if(!accountsBody.children.length){const tr=accountsBody.insertRow(),td=tr.insertCell();td.colSpan=8;td.textContent="No student fee accounts created yet.";}
+    setFeeOverdueSummary(overdueCount,overdueBalance);
     showMessage("fee-management-message","");
     await loadAdminRefundRequests();
   }catch(e){showMessage("fee-management-message",e.message);plansBody.innerHTML='<tr><td colspan="7">Could not load fee plans.</td></tr>';accountsBody.innerHTML='<tr><td colspan="8">Could not load fee accounts.</td></tr>';}
@@ -1493,19 +1938,19 @@ async function loadStudentFees(){
     (d.accounts||[]).forEach(a=>{
       const card=document.createElement("div");card.className="table-card";
       const heading=document.createElement("div");heading.className="table-heading";
-      const h=document.createElement("h3");h.textContent=a.description;const sub=document.createElement("p");sub.className="muted";sub.textContent=(a.plan_name||"Custom fee")+" · Agreed "+rupees(a.amount_due_paise)+" · Paid "+rupees(a.paid_paise)+" · Outstanding "+rupees(Math.max(0,Number(a.amount_due_paise)-Number(a.paid_paise||0)-Number(a.adjustment_credit_paise||0)));
+      const h=document.createElement("h3");h.textContent=a.description;const sub=document.createElement("p");sub.className="muted";sub.textContent=(a.plan_name||"Custom fee")+" · Agreed "+formatFeeAmount(a.amount_due_paise,a.currency_code)+" · Paid "+formatFeeAmount(a.paid_paise,a.currency_code)+" · Outstanding "+formatFeeAmount(Math.max(0,Number(a.amount_due_paise)-Number(a.paid_paise||0)-Number(a.adjustment_credit_paise||0)),a.currency_code);
       if(a.status==="refunded")sub.textContent+=" · Refunded in full";heading.append(h,sub);card.append(heading);
       const wrap=document.createElement("div");wrap.className="table-scroll";const table=document.createElement("table");table.innerHTML="<thead><tr><th>Payment date</th><th>Method</th><th>Amount</th><th>Receipt</th><th>Reference</th></tr></thead>";
       const tbody=document.createElement("tbody");
-      (a.transactions||[]).forEach(t=>{const tr=tbody.insertRow();[t.received_at?new Date(t.received_at).toLocaleDateString():"—",t.payment_method,rupees(t.amount_paise)].forEach(v=>addCell(tr,v));const receiptCell=tr.insertCell();if(t.receipt_id){const btn=document.createElement("button");btn.className="btn btn-secondary btn-small";btn.textContent="Print "+(t.receipt_number||"receipt");btn.addEventListener("click",()=>printPortalReceipt(t.receipt_id));receiptCell.append(btn);}else receiptCell.textContent=t.receipt_number||"—";addCell(tr,t.transaction_reference||"—");});
+      (a.transactions||[]).forEach(t=>{const tr=tbody.insertRow();[t.received_at?new Date(t.received_at).toLocaleDateString():"—",t.payment_method,formatFeeAmount(t.amount_paise,a.currency_code)].forEach(v=>addCell(tr,v));const receiptCell=tr.insertCell();if(t.receipt_id){const btn=document.createElement("button");btn.className="btn btn-secondary btn-small";btn.textContent="Print "+(t.receipt_number||"receipt");btn.addEventListener("click",()=>printPortalReceipt(t.receipt_id));receiptCell.append(btn);}else receiptCell.textContent=t.receipt_number||"—";addCell(tr,t.transaction_reference||"—");});
       if(!tbody.children.length){const tr=tbody.insertRow(),td=tr.insertCell();td.colSpan=5;td.textContent="No payments recorded yet.";}
       table.append(tbody);wrap.append(table);card.append(wrap);
-      if((a.installments||[]).length){const list=document.createElement("p");list.className="hint";list.textContent="Instalments: "+a.installments.map(x=>x.description+" · "+rupees(x.amount_paise)+" · due "+x.due_date).join(" | ");card.append(list);}
+      if((a.installments||[]).length){const list=document.createElement("p");list.className="hint";list.textContent="Instalments: "+a.installments.map(x=>x.description+" · "+formatFeeAmount(x.amount_paise,a.currency_code)+" · due "+x.due_date).join(" | ");card.append(list);}
       const prior=requests.find(x=>x.fee_account_id===a.id);
       const refundArea=document.createElement("div");refundArea.className="refund-request-area";
       const policy=document.createElement("p");policy.className="hint";policy.textContent="Money-back guarantee: request a 100% refund of payments recorded for this account, with no deduction. You may request it even after completing your first five classes.";refundArea.append(policy);
       if(prior){
-        const status=document.createElement("p");status.className="hint";status.textContent="Refund request: "+prior.status.toUpperCase()+(prior.status==="refunded"?" · "+rupees(prior.requested_amount_paise)+" refunded":" · "+rupees(prior.requested_amount_paise)+" requested")+(prior.refund_reference?" · Reference: "+prior.refund_reference:"");refundArea.append(status);
+        const status=document.createElement("p");status.className="hint";status.textContent="Refund request: "+prior.status.toUpperCase()+(prior.status==="refunded"?" · "+formatFeeAmount(prior.requested_amount_paise,a.currency_code)+" refunded":" · "+formatFeeAmount(prior.requested_amount_paise,a.currency_code)+" requested")+(prior.refund_reference?" · Reference: "+prior.refund_reference:"");refundArea.append(status);
       }
       if((!prior||prior.status==="rejected")&&Number(a.paid_paise||0)>0){
         const button=document.createElement("button");button.type="button";button.className="btn btn-secondary btn-small";button.textContent="Request full refund";
@@ -1541,12 +1986,12 @@ async function loadEnquiries(){
    const contact=cell("");const a=document.createElement("a");a.href="tel:"+e.phone;a.textContent=e.phone;contact.append(a);const em=document.createElement("div");const mail=document.createElement("a");mail.href="mailto:"+e.email;mail.textContent=e.email;em.append(mail);contact.append(em);
    cell("Class "+e.student_class+" / "+(e.board||"Not specified"));
    cell(e.course_interest||"Not specified");
-   const st=cell("");const status=document.createElement("select");[["new","New"],["contacted","Contacted"],["demo_scheduled","Demo scheduled"],["enrolled","Enrolled"],["closed","Closed"]].forEach(([v,l])=>{const o=document.createElement("option");o.value=v;o.textContent=l;status.append(o);});status.value=e.status;st.append(status);
-   const ow=cell("");const owner=document.createElement("select");const none=document.createElement("option");none.value="";none.textContent="Unassigned";owner.append(none);teachers.filter(x=>x.status==="approved").forEach(x=>{const o=document.createElement("option");o.value=x.id;o.textContent=x.full_name;owner.append(o);});owner.value=e.assigned_to||"";ow.append(owner);
-   const fd=cell("");const follow=document.createElement("input");follow.type="date";follow.value=e.follow_up_at?e.follow_up_at.slice(0,10):"";fd.append(follow);
-   const nt=cell("");const notes=document.createElement("textarea");notes.rows=2;notes.maxLength=2000;notes.value=e.admin_notes||"";notes.placeholder="Internal follow-up notes";nt.append(notes);
+   const st=cell("");const status=document.createElement("select");[["new","New"],["contacted","Contacted"],["demo_scheduled","Demo scheduled"],["enrolled","Enrolled"],["closed","Closed"]].forEach(([v,l])=>{const o=document.createElement("option");o.value=v;o.textContent=l;status.append(o);});status.value=e.status;status.setAttribute("aria-label","Status for "+e.student_name);st.append(status);
+   const ow=cell("");const owner=document.createElement("select");const none=document.createElement("option");none.value="";none.textContent="Unassigned";owner.append(none);teachers.filter(x=>x.status==="approved").forEach(x=>{const o=document.createElement("option");o.value=x.id;o.textContent=x.full_name;owner.append(o);});owner.value=e.assigned_to||"";owner.setAttribute("aria-label","Owner for "+e.student_name);ow.append(owner);
+   const fd=cell("");const follow=document.createElement("input");follow.type="date";follow.value=e.follow_up_at?e.follow_up_at.slice(0,10):"";follow.setAttribute("aria-label","Follow-up date for "+e.student_name);fd.append(follow);
+   const nt=cell("");const notes=document.createElement("textarea");notes.rows=2;notes.maxLength=2000;notes.value=e.admin_notes||"";notes.placeholder="Internal follow-up notes";notes.setAttribute("aria-label","Notes for "+e.student_name);nt.append(notes);
    const saveCell=cell("");const save=document.createElement("button");save.className="btn btn-primary btn-small";save.textContent="Save";save.addEventListener("click",async()=>{save.disabled=true;try{await api("/api/enquiries/"+encodeURIComponent(e.id),{method:"PATCH",body:JSON.stringify({status:status.value,assigned_to:owner.value||null,follow_up_at:follow.value||null,admin_notes:notes.value})});message.textContent="Enquiry updated.";await loadEnquiries();}catch(err){message.textContent=err.message;save.disabled=false;}});saveCell.append(save);
-   const hist=cell("");const hb=document.createElement("button");hb.className="btn btn-secondary btn-small";hb.textContent="View";hb.addEventListener("click",()=>loadEnquiryHistory(e.id,e.student_name));hist.append(hb);
+   const hist=cell("");const hb=document.createElement("button");hb.className="btn btn-secondary btn-small";hb.textContent="View";hb.addEventListener("click",()=>loadEnquiryHistory(e.id,e.student_name));hist.append(hb);if(e.email&&e.status!=="closed"){const cv=document.createElement("button");cv.type="button";cv.className="btn btn-secondary btn-small enquiry-convert";cv.textContent="Create student account";cv.setAttribute("aria-label","Create student account for "+e.student_name);cv.addEventListener("click",()=>prefillStudentFromEnquiry(e));hist.append(cv);}
   });
   if(!body.children.length){const tr=body.insertRow(),td=tr.insertCell();td.colSpan=12;td.textContent="No website enquiries found.";}
  }catch(e){body.innerHTML='<tr><td colspan="12"></td></tr>';body.querySelector("td").textContent=e.message;}
@@ -1580,6 +2025,7 @@ async function loadSystemHealth() {
     $("#usage-attempts").textContent=d.activity.attempts;
     $("#usage-files").textContent=d.activity.files;
     $("#system-health-refreshed").textContent="Last checked "+new Date(d.checked_at).toLocaleString();
+    injectProviderLinks();
     const failed=Object.values(d.services).filter(x=>x.status!=="Online").length;
     $("#system-health-message").textContent=failed
       ? failed+" service check(s) need attention. Open the relevant provider dashboard for details."
@@ -1857,7 +2303,7 @@ $("#login-form").addEventListener("submit", async e => {
   });
 
   b.disabled = false;
-  b.innerHTML = 'Sign in <span>→</span>';
+  b.innerHTML = 'Sign in <span aria-hidden="true">→</span>';
 
   if (error) {
     $("#login-message").textContent = error.message;
