@@ -1,4 +1,4 @@
-import { handleStudyRequest, teacherCoveragePredicate } from "./study.js";
+import { handleStudyRequest, teacherCoveragePredicate, studentCanAccessExamPaper } from "./study.js";
 import { handleFeeRequest } from "./fees.js";
 // DhyanshEdu Cloudflare Worker — consolidated working source
 // Transcribed from the Worker source supplied for the DhyanshEdu review.
@@ -443,7 +443,7 @@ export default {
              : env.DB.prepare("SELECT COUNT(*) total FROM batch_students bs JOIN batches b ON b.id=bs.batch_id WHERE bs.student_id=? AND bs.status='active' AND b.status='active'").bind(user.id).first(),
            isTeacher
              ? env.DB.prepare(`SELECT COUNT(*) total FROM assignments a JOIN batches b ON b.id=a.batch_id WHERE a.status='published' AND (a.teacher_id=? OR EXISTS (SELECT 1 FROM batch_teachers bt WHERE bt.batch_id=a.batch_id AND bt.teacher_id=?) OR ${teacherCoveragePredicate("b")})`).bind(user.id,user.id,user.id).first()
-             : env.DB.prepare("SELECT COUNT(*) total FROM assignments a WHERE a.status='published' AND (EXISTS (SELECT 1 FROM batch_students bs WHERE bs.batch_id=a.batch_id AND bs.student_id=? AND bs.status='active') OR EXISTS (SELECT 1 FROM batch_students bs JOIN batches b ON b.id=bs.batch_id WHERE bs.student_id=? AND bs.status='active' AND b.class_id=a.class_id))").bind(user.id,user.id).first(),
+             : env.DB.prepare("SELECT COUNT(*) total FROM assignments a WHERE a.status='published' AND (EXISTS (SELECT 1 FROM batch_students bs WHERE bs.batch_id=a.batch_id AND bs.student_id=? AND bs.status='active') OR (a.batch_id IS NULL AND EXISTS (SELECT 1 FROM batch_students bs JOIN batches b ON b.id=bs.batch_id WHERE bs.student_id=? AND bs.status='active' AND b.class_id=a.class_id)))").bind(user.id,user.id).first(),
            isTeacher
              ? env.DB.prepare(`SELECT COUNT(*) total FROM study_materials sm JOIN batches b ON b.id=sm.batch_id WHERE sm.deleted_at IS NULL AND (sm.teacher_id=? OR EXISTS (SELECT 1 FROM batch_teachers bt WHERE bt.batch_id=sm.batch_id AND bt.teacher_id=?) OR ${teacherCoveragePredicate("b")})`).bind(user.id,user.id,user.id).first()
              : env.DB.prepare("SELECT COUNT(*) total FROM study_materials sm WHERE sm.deleted_at IS NULL AND (sm.visibility='all_students' OR EXISTS (SELECT 1 FROM batch_students bs WHERE bs.student_id=? AND bs.status='active' AND bs.batch_id=sm.batch_id))").bind(user.id).first(),
@@ -467,7 +467,7 @@ export default {
        if (path === "/api/my/assignments" && method === "GET") {
          const result = isTeacher
            ? await env.DB.prepare(`SELECT DISTINCT a.id,a.title,a.instructions,a.due_at,a.max_marks,a.status,a.created_at,c.class_name,s.subject_name,b.batch_name FROM assignments a LEFT JOIN classes c ON c.id=a.class_id LEFT JOIN subjects s ON s.id=a.subject_id LEFT JOIN batches b ON b.id=a.batch_id WHERE a.status IN ('draft','published','closed') AND (a.teacher_id=? OR EXISTS (SELECT 1 FROM batch_teachers bt WHERE bt.batch_id=a.batch_id AND bt.teacher_id=?) OR ${teacherCoveragePredicate("b")}) ORDER BY a.due_at`).bind(user.id,user.id,user.id).all()
-           : await env.DB.prepare("SELECT DISTINCT a.id,a.title,a.instructions,a.due_at,a.max_marks,a.status,a.created_at,c.class_name,s.subject_name,b.batch_name,sub.status submission_status,sub.submitted_at,sub.marks_awarded,sub.teacher_feedback FROM assignments a LEFT JOIN classes c ON c.id=a.class_id LEFT JOIN subjects s ON s.id=a.subject_id LEFT JOIN batches b ON b.id=a.batch_id LEFT JOIN assignment_submissions sub ON sub.assignment_id=a.id AND sub.student_id=? WHERE a.status='published' AND (EXISTS (SELECT 1 FROM batch_students bs WHERE bs.batch_id=a.batch_id AND bs.student_id=? AND bs.status='active') OR EXISTS (SELECT 1 FROM batch_students bs JOIN batches eb ON eb.id=bs.batch_id WHERE bs.student_id=? AND bs.status='active' AND eb.class_id=a.class_id)) ORDER BY a.due_at").bind(user.id,user.id,user.id).all();
+           : await env.DB.prepare("SELECT DISTINCT a.id,a.title,a.instructions,a.due_at,a.max_marks,a.status,a.created_at,c.class_name,s.subject_name,b.batch_name,sub.status submission_status,sub.submitted_at,sub.marks_awarded,sub.teacher_feedback FROM assignments a LEFT JOIN classes c ON c.id=a.class_id LEFT JOIN subjects s ON s.id=a.subject_id LEFT JOIN batches b ON b.id=a.batch_id LEFT JOIN assignment_submissions sub ON sub.assignment_id=a.id AND sub.student_id=? WHERE a.status='published' AND (EXISTS (SELECT 1 FROM batch_students bs WHERE bs.batch_id=a.batch_id AND bs.student_id=? AND bs.status='active') OR (a.batch_id IS NULL AND EXISTS (SELECT 1 FROM batch_students bs JOIN batches eb ON eb.id=bs.batch_id WHERE bs.student_id=? AND bs.status='active' AND eb.class_id=a.class_id))) ORDER BY a.due_at").bind(user.id,user.id,user.id).all();
          return reply({success:true,assignments:result.results||[]},200,request);
        }
 
@@ -514,7 +514,7 @@ export default {
          const rows=await env.DB.prepare(
            "SELECT e.id,e.title,e.description,e.duration_minutes,e.total_marks,e.pass_marks,e.starts_at,e.ends_at,e.status,e.show_results_immediately,b.batch_name,ea.id attempt_id,ea.status attempt_status,ea.started_at,ea.submitted_at,r.marks_obtained,r.percentage,r.published_at FROM exams e JOIN batches b ON b.id=e.batch_id JOIN batch_students bs ON bs.batch_id=b.id AND bs.student_id=? AND bs.status='active' LEFT JOIN exam_attempts ea ON ea.exam_id=e.id AND ea.student_id=? LEFT JOIN results r ON r.attempt_id=ea.id WHERE e.status IN ('scheduled','published','closed') AND b.status='active' ORDER BY COALESCE(e.starts_at,e.created_at) DESC"
          ).bind(user.id,user.id).all();
-         const attachmentRows=await env.DB.prepare("SELECT ea.id,ea.exam_id,ea.file_name FROM exam_attachments ea JOIN exams e ON e.id=ea.exam_id JOIN batch_students bs ON bs.batch_id=e.batch_id AND bs.student_id=? AND bs.status='active' WHERE e.status IN ('scheduled','published','closed')").bind(user.id).all();
+         const attachmentRows=await env.DB.prepare("SELECT ea.id,ea.exam_id,ea.file_name,e.status,e.starts_at,att.id attempt_id FROM exam_attachments ea JOIN exams e ON e.id=ea.exam_id JOIN batch_students bs ON bs.batch_id=e.batch_id AND bs.student_id=? AND bs.status='active' LEFT JOIN exam_attempts att ON att.exam_id=e.id AND att.student_id=? WHERE e.status IN ('scheduled','published','closed')").bind(user.id,user.id).all();
          const now=Date.now();
          const exams=(rows.results||[]).map(e=>({
            ...e,
@@ -524,7 +524,9 @@ export default {
            ),
            result_visible: !!e.published_at
          }));
-         return reply({success:true,exams,attachments:attachmentRows.results||[]},200,request)
+         // Question papers stay hidden from students until the exam has started (or the student already has an attempt).
+         const visibleAttachments=(attachmentRows.results||[]).filter(f=>studentCanAccessExamPaper(f,now)).map(f=>({id:f.id,exam_id:f.exam_id,file_name:f.file_name}));
+         return reply({success:true,exams,attachments:visibleAttachments},200,request)
        }
 
        const startMatch=path.match(/^\/api\/student\/exams\/([0-9a-f-]+)\/start$/i);

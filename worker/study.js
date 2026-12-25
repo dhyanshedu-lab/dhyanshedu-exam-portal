@@ -47,8 +47,21 @@ export const isCoverageComplete = ({ batches = [], classes = [], coverage = [] }
   return true;
 };
 
+// Students may see or download an exam question paper only once the exam has started,
+// or once they already have an attempt. Exams published with a future starts_at are stored
+// as 'scheduled' and are never auto-flipped to 'published', so a 'scheduled' exam whose
+// starts_at has passed counts as started (the start endpoint treats it the same way).
+export const studentCanAccessExamPaper = (exam, now = Date.now()) => {
+  if (!exam) return false;
+  if (exam.attempt_id) return true;
+  if (!["scheduled", "published", "closed"].includes(exam.status)) return false;
+  const startsAt = exam.starts_at ? new Date(exam.starts_at).getTime() : NaN;
+  if (Number.isFinite(startsAt)) return startsAt <= now;
+  return exam.status !== "scheduled";
+};
+
 const txt=(v,n=160)=>String(v??"").trim().slice(0,n);
-const json=(data,status,request)=>{const origin=request.headers.get("Origin")||"";const headers={"Content-Type":"application/json","Cache-Control":"no-store","Vary":"Origin"};if(["https://dhyanshedu-lab.github.io","https://dhyanshedu-exam-portal.dhyanshedu.workers.dev","https://dhyanshedu-exam-portal.pages.dev","https://dhyanshedu.com","https://www.dhyanshedu.com"].includes(origin))headers["Access-Control-Allow-Origin"]=origin;return new Response(JSON.stringify(data),{status,headers});};
+const json=(data,status,request)=>{const origin=request.headers.get("Origin")||"";const headers={"Content-Type":"application/json","Cache-Control":"no-store","Vary":"Origin"};if(["https://dhyanshedu-lab.github.io","https://dhyanshedu-exam-portal.dhyanshedu.workers.dev","https://dhyanshedu-exam-portal.pages.dev","https://portal.dhyanshedu.com","https://dhyanshedu.com","https://www.dhyanshedu.com"].includes(origin))headers["Access-Control-Allow-Origin"]=origin;return new Response(JSON.stringify(data),{status,headers});};
 const fail=(message,status=400,request)=>json({error:message},status,request);
 const bucketKey=()=> "study-files/"+crypto.randomUUID();
 const fileTypes=["application/pdf","image/jpeg","image/png","image/webp","text/plain","application/vnd.openxmlformats-officedocument.wordprocessingml.document","application/vnd.openxmlformats-officedocument.presentationml.presentation","application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"];
@@ -66,7 +79,7 @@ async function download(env,request,row){
   if(!env.STUDY_FILES_BUCKET)return fail("R2 file storage is not configured.",503,request);
   const obj=await env.STUDY_FILES_BUCKET.get(row.r2_object_key);if(!obj)return fail("File is no longer available.",404,request);
   const origin=request.headers.get("Origin")||"",headers={"Content-Type":row.mime_type||"application/octet-stream","Content-Disposition":"attachment; filename*=UTF-8''"+encodeURIComponent(row.file_name),"Cache-Control":"private, no-store","Vary":"Origin"};
-  if(["https://dhyanshedu-lab.github.io","https://dhyanshedu-exam-portal.dhyanshedu.workers.dev","https://dhyanshedu-exam-portal.pages.dev","https://dhyanshedu.com","https://www.dhyanshedu.com"].includes(origin))headers["Access-Control-Allow-Origin"]=origin;
+  if(["https://dhyanshedu-lab.github.io","https://dhyanshedu-exam-portal.dhyanshedu.workers.dev","https://dhyanshedu-exam-portal.pages.dev","https://portal.dhyanshedu.com","https://dhyanshedu.com","https://www.dhyanshedu.com"].includes(origin))headers["Access-Control-Allow-Origin"]=origin;
   return new Response(obj.body,{headers});
 }
 export async function handleStudyRequest(request,env,user,account,path,method){
@@ -199,7 +212,7 @@ export async function handleStudyRequest(request,env,user,account,path,method){
   if(attach&&method==="GET"){
     const row=teacher
       ? await env.DB.prepare(`SELECT aa.r2_object_key,aa.file_name,aa.mime_type FROM assignment_attachments aa JOIN assignments a ON a.id=aa.assignment_id JOIN batches b ON b.id=a.batch_id WHERE aa.id=? AND a.id=? AND (a.teacher_id=? OR EXISTS (SELECT 1 FROM batch_teachers bt WHERE bt.batch_id=a.batch_id AND bt.teacher_id=?) OR ${teacherCoveragePredicate("b")})`).bind(attach[2],attach[1],user.id,user.id,user.id).first()
-      : student?await env.DB.prepare("SELECT aa.r2_object_key,aa.file_name,aa.mime_type FROM assignment_attachments aa JOIN assignments a ON a.id=aa.assignment_id JOIN batch_students bs ON bs.batch_id=a.batch_id AND bs.student_id=? AND bs.status='active' WHERE aa.id=? AND a.id=? AND a.status='published'").bind(user.id,attach[2],attach[1]).first():null;
+      : student?await env.DB.prepare("SELECT aa.r2_object_key,aa.file_name,aa.mime_type FROM assignment_attachments aa JOIN assignments a ON a.id=aa.assignment_id WHERE aa.id=? AND a.id=? AND a.status='published' AND (EXISTS (SELECT 1 FROM batch_students bs WHERE bs.batch_id=a.batch_id AND bs.student_id=? AND bs.status='active') OR (a.batch_id IS NULL AND EXISTS (SELECT 1 FROM batch_students bs JOIN batches eb ON eb.id=bs.batch_id WHERE bs.student_id=? AND bs.status='active' AND eb.class_id=a.class_id)))").bind(attach[2],attach[1],user.id,user.id).first():null;
     return download(env,request,row);
   }
   const examUpload=path.match(/^\/api\/teacher\/exams\/([0-9a-f-]+)\/attachments$/i);
@@ -215,7 +228,8 @@ export async function handleStudyRequest(request,env,user,account,path,method){
   }
   const examDownload=path.match(/^\/api\/exams\/([0-9a-f-]+)\/attachments\/([0-9a-f-]+)\/download$/i);
   if(examDownload&&method==="GET"){
-    const row=teacher?await env.DB.prepare(`SELECT ea.r2_object_key,ea.file_name,ea.mime_type FROM exam_attachments ea JOIN exams e ON e.id=ea.exam_id JOIN batches b ON b.id=e.batch_id WHERE ea.exam_id=? AND ea.id=? AND (e.created_by=? OR EXISTS (SELECT 1 FROM batch_teachers bt WHERE bt.batch_id=e.batch_id AND bt.teacher_id=?) OR ${teacherCoveragePredicate("b")})`).bind(examDownload[1],examDownload[2],user.id,user.id,user.id).first():student?await env.DB.prepare("SELECT ea.r2_object_key,ea.file_name,ea.mime_type FROM exam_attachments ea JOIN exams e ON e.id=ea.exam_id JOIN batch_students bs ON bs.batch_id=e.batch_id AND bs.student_id=? AND bs.status='active' WHERE ea.exam_id=? AND ea.id=? AND e.status IN ('scheduled','published','closed')").bind(user.id,examDownload[1],examDownload[2]).first():null;
+    const row=teacher?await env.DB.prepare(`SELECT ea.r2_object_key,ea.file_name,ea.mime_type FROM exam_attachments ea JOIN exams e ON e.id=ea.exam_id JOIN batches b ON b.id=e.batch_id WHERE ea.exam_id=? AND ea.id=? AND (e.created_by=? OR EXISTS (SELECT 1 FROM batch_teachers bt WHERE bt.batch_id=e.batch_id AND bt.teacher_id=?) OR ${teacherCoveragePredicate("b")})`).bind(examDownload[1],examDownload[2],user.id,user.id,user.id).first():student?await env.DB.prepare("SELECT ea.r2_object_key,ea.file_name,ea.mime_type,e.status,e.starts_at,att.id attempt_id FROM exam_attachments ea JOIN exams e ON e.id=ea.exam_id JOIN batch_students bs ON bs.batch_id=e.batch_id AND bs.student_id=? AND bs.status='active' LEFT JOIN exam_attempts att ON att.exam_id=e.id AND att.student_id=? WHERE ea.exam_id=? AND ea.id=? AND e.status IN ('scheduled','published','closed')").bind(user.id,user.id,examDownload[1],examDownload[2]).first():null;
+    if(student&&row&&!studentCanAccessExamPaper(row))return fail("Exam paper is not available until the exam starts",403,request);
     return download(env,request,row);
   }
   if(path==="/api/teacher/materials"&&method==="POST"&&teacher){
