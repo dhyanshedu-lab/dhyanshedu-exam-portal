@@ -6,7 +6,7 @@ import { handleFeeRequest } from "./fees.js";
 // Reviewed syntax after removing pasted-document escaping; do not deploy without
 // environment binding review, API tests, and approval.
 
-const ALLOWED_ORIGINS = ["https://dhyanshedu-lab.github.io","https://dhyanshedu-exam-portal.dhyanshedu.workers.dev","https://dhyanshedu-exam-portal.pages.dev","https://dhyanshedu.com","https://www.dhyanshedu.com"];
+const ALLOWED_ORIGINS = ["https://dhyanshedu-lab.github.io","https://dhyanshedu-exam-portal.dhyanshedu.workers.dev","https://dhyanshedu-exam-portal.pages.dev","https://portal.dhyanshedu.com","https://dhyanshedu.com","https://www.dhyanshedu.com"];
 
 
 
@@ -205,6 +205,54 @@ async function inviteRole(b, role, env, actorId) {
   return { id:created.id, full_name:name, email, status:"pending", restored:false };
 }
 
+// --- Public enquiry spam protection (no D1 migration required) ---
+// Hidden honeypot fields: real website forms never fill these in. Bots that do are
+// answered with a normal-looking success response and nothing is stored.
+const ENQUIRY_HONEYPOT_FIELDS = ["website", "company_url"];
+const ENQUIRY_RATE_LIMIT_MAX = 5;
+const ENQUIRY_RATE_LIMIT_WINDOW_MS = 15 * 60 * 1000;
+// Per-isolate sliding window keyed by SHA-256 of the client IP (raw IPs are never kept).
+const enquiryRateBuckets = new Map();
+
+function isHoneypotTripped(b) {
+  if (!b || typeof b !== "object") return false;
+  return ENQUIRY_HONEYPOT_FIELDS.some((field) => {
+    const value = b[field];
+    return value !== undefined && value !== null && String(value).trim() !== "";
+  });
+}
+
+async function sha256Hex(value) {
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(value));
+  return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join("");
+}
+
+// Returns true when this client has already sent ENQUIRY_RATE_LIMIT_MAX enquiries in the window.
+// Best-effort only: any unexpected error allows the submission so legitimate enquiries never break.
+async function enquiryRateLimited(request, now = Date.now()) {
+  try {
+    const ip = request.headers.get("CF-Connecting-IP") || (request.headers.get("X-Forwarded-For") || "").split(",")[0].trim();
+    if (!ip) return false;
+    const key = await sha256Hex("enquiry:" + ip);
+    const cutoff = now - ENQUIRY_RATE_LIMIT_WINDOW_MS;
+    if (enquiryRateBuckets.size > 5000) {
+      for (const [k, stamps] of enquiryRateBuckets) {
+        if (!stamps.length || stamps[stamps.length - 1] <= cutoff) enquiryRateBuckets.delete(k);
+      }
+    }
+    const recent = (enquiryRateBuckets.get(key) || []).filter((t) => t > cutoff);
+    if (recent.length >= ENQUIRY_RATE_LIMIT_MAX) {
+      enquiryRateBuckets.set(key, recent);
+      return true;
+    }
+    recent.push(now);
+    enquiryRateBuckets.set(key, recent);
+    return false;
+  } catch {
+    return false;
+  }
+}
+
 export default {
 
  async fetch(request, env) {
@@ -239,6 +287,12 @@ export default {
        const origin = request.headers.get("Origin") || "";
        if (!ALLOWED_ORIGINS.includes(origin)) return reply({error:"Origin not allowed"},403,request);
        const b = await body(request);
+       if (isHoneypotTripped(b)) {
+         return reply({success:true,message:"Your enquiry has been received. Our team will contact you."},200,request);
+       }
+       if (await enquiryRateLimited(request)) {
+         return reply({error:"Too many enquiries from this connection. Please try again in a few minutes."},429,request);
+       }
        const student = text(b.student_name,120), parent = text(b.parent_name,120);
        const phone = text(b.phone,30), email = text(b.email,254).toLowerCase();
        const studentClass = text(b.student_class,30), board = text(b.board,80);
@@ -705,7 +759,7 @@ export default {
          if(exam.status==="archived"||exam.status==="closed") return reply({error:"This exam cannot be published."},409,request);
          if(exam.ends_at && new Date(exam.ends_at)<=new Date()) return reply({error:"The exam end time is in the past."},400,request);
          const nextStatus=exam.starts_at && new Date(exam.starts_at)>new Date() ? "scheduled" : "published";
-         await env.DB.prepare("UPDATE exams SET status=?,updated_at=datetime('now') WHERE id=? AND (created_by=? OR EXISTS (SELECT 1 FROM batch_teachers bt WHERE bt.batch_id=exams.batch_id AND bt.teacher_id=?) OR EXISTS (SELECT 1 FROM teacher_coverage_assignments tc WHERE tc.status='active' AND tc.substitute_teacher_id=? AND date('now','+5 hours','+30 minutes') BETWEEN tc.effective_from AND tc.effective_to AND ((tc.scope_type='batch' AND tc.batch_id=exams.batch_id) OR (tc.scope_type='class_subject' AND tc.class_id=exams.class_id AND tc.subject_id=exams.subject_id AND NOT EXISTS (SELECT 1 FROM teacher_coverage_assignments tb WHERE tb.status='active' AND tb.scope_type='batch' AND tb.batch_id=exams.batch_id AND date('now','+5 hours','+30 minutes') BETWEEN tb.effective_from AND tb.effective_to))))").bind(nextStatus,exam.id,user.id,user.id,user.id).run();
+         await env.DB.prepare("UPDATE exams SET status=?,updated_at=datetime('now') WHERE id=? AND (created_by=? OR EXISTS (SELECT 1 FROM batch_teachers bt WHERE bt.batch_id=exams.batch_id AND bt.teacher_id=?) OR EXISTS (SELECT 1 FROM teacher_coverage_assignments tc WHERE tc.status='active' AND tc.substitute_teacher_id=? AND date('now','+5 hours','+30 minutes') BETWEEN tc.effective_from AND tc.effective_to AND ((tc.scope_type='batch' AND tc.batch_id=exams.batch_id) OR (tc.scope_type='class_subject' AND tc.class_id=exams.class_id AND tc.subject_id=exams.subject_id AND NOT EXISTS (SELECT 1 FROM teacher_coverage_assignments tb WHERE tb.status='active' AND tb.scope_type='batch' AND tb.batch_id=exams.batch_id AND date('now','+5 hours','+30 minutes') BETWEEN tb.effective_from AND tb.effective_to)))))").bind(nextStatus,exam.id,user.id,user.id,user.id).run();
          return reply({success:true,status:nextStatus},200,request);
        }
      }

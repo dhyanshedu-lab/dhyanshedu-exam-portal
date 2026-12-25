@@ -1,3 +1,52 @@
+export const isISODate = (value) => {
+  if (typeof value !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
+  const parsed = new Date(value + "T00:00:00.000Z");
+  return Number.isFinite(parsed.getTime()) && parsed.toISOString().slice(0, 10) === value;
+};
+
+export const teacherCoveragePredicate = (batchAlias) => `EXISTS (
+  SELECT 1 FROM teacher_coverage_assignments tc
+  WHERE tc.status='active'
+    AND tc.substitute_teacher_id=?
+    AND date('now','+5 hours','+30 minutes') BETWEEN tc.effective_from AND tc.effective_to
+    AND (
+      (tc.scope_type='batch' AND tc.batch_id=${batchAlias}.id)
+      OR (
+        tc.scope_type='class_subject'
+        AND tc.class_id=${batchAlias}.class_id
+        AND tc.subject_id=${batchAlias}.subject_id
+        AND NOT EXISTS (
+          SELECT 1 FROM teacher_coverage_assignments tb
+          WHERE tb.status='active' AND tb.scope_type='batch'
+            AND tb.batch_id=${batchAlias}.id
+            AND date('now','+5 hours','+30 minutes') BETWEEN tb.effective_from AND tb.effective_to
+        )
+      )
+    )
+)`;
+
+export const isCoverageComplete = ({ batches = [], classes = [], coverage = [] }) => {
+  const batchScopes = new Set();
+  const classScopes = new Set();
+  for (const item of coverage) {
+    if (item.scope_type === "batch") {
+      const key = String(item.batch_id ?? "");
+      if (!key || batchScopes.has(key)) return false;
+      batchScopes.add(key);
+    } else if (item.scope_type === "class_subject") {
+      const key = `${String(item.class_id ?? "")}:${String(item.subject_id ?? "")}`;
+      if (String(item.class_id ?? "") === "" || String(item.subject_id ?? "") === "" || classScopes.has(key)) return false;
+      classScopes.add(key);
+    } else {
+      return false;
+    }
+  }
+  const classKey = (item) => `${String(item.class_id ?? "")}:${String(item.subject_id ?? "")}`;
+  if (classes.some(item => !classScopes.has(classKey(item)))) return false;
+  if (batches.some(item => !batchScopes.has(String(item.id ?? "")) && !classScopes.has(classKey(item)))) return false;
+  return true;
+};
+
 const txt=(v,n=160)=>String(v??"").trim().slice(0,n);
 const json=(data,status,request)=>{const origin=request.headers.get("Origin")||"";const headers={"Content-Type":"application/json","Cache-Control":"no-store","Vary":"Origin"};if(["https://dhyanshedu-lab.github.io","https://dhyanshedu-exam-portal.dhyanshedu.workers.dev","https://dhyanshedu-exam-portal.pages.dev","https://dhyanshedu.com","https://www.dhyanshedu.com"].includes(origin))headers["Access-Control-Allow-Origin"]=origin;return new Response(JSON.stringify(data),{status,headers});};
 const fail=(message,status=400,request)=>json({error:message},status,request);
@@ -31,7 +80,7 @@ export async function handleStudyRequest(request,env,user,account,path,method){
   }
   if(path==="/api/teacher/leaves"&&teacher&&method==="POST"){
     const b=await request.json().catch(()=>({})),start=txt(b.start_date,10),end=txt(b.end_date,10),reason=txt(b.reason,1000),type=txt(b.leave_type,20)||"personal";
-    if(!/^\\d{4}-\\d{2}-\\d{2}$/.test(start)||!/^\\d{4}-\\d{2}-\\d{2}$/.test(end)||end<start||!reason||!["sick","personal","emergency","other"].includes(type))return fail("Enter a valid leave type, date range and reason.",400,request);
+    if(!isISODate(start)||!isISODate(end)||end<start||!reason||!["sick","personal","emergency","other"].includes(type))return fail("Enter a valid leave type, date range and reason.",400,request);
     const overlap=await env.DB.prepare("SELECT id FROM teacher_leaves WHERE teacher_id=? AND status IN ('pending','approved') AND start_date<=? AND end_date>=?").bind(user.id,end,start).first();
     if(overlap)return fail("You already have a pending or approved leave overlapping these dates.",409,request);
     const id=crypto.randomUUID();await env.DB.prepare("INSERT INTO teacher_leaves(id,teacher_id,leave_type,start_date,end_date,reason) VALUES(?,?,?,?,?,?)").bind(id,user.id,type,start,end,reason).run();
@@ -93,6 +142,13 @@ export async function handleStudyRequest(request,env,user,account,path,method){
           if(!primary||!qualified)return fail("Both primary and substitute must be assigned to this class and subject.",400,request);
         }
       }
+      const [requiredBatches,requiredClasses]=await Promise.all([
+        env.DB.prepare("SELECT b.id,b.class_id,b.subject_id FROM batch_teachers bt JOIN batches b ON b.id=bt.batch_id WHERE bt.teacher_id=? AND b.status='active'").bind(leave.teacher_id).all(),
+        env.DB.prepare("SELECT class_id,subject_id FROM teacher_assignments WHERE teacher_id=?").bind(leave.teacher_id).all()
+      ]);
+      if(!isCoverageComplete({batches:requiredBatches.results||[],classes:requiredClasses.results||[],coverage})){
+        return fail("Provide substitute coverage for every assigned class/subject and batch before approving leave.",400,request);
+      }
       const overlap=await env.DB.prepare("SELECT id FROM teacher_leaves WHERE teacher_id=? AND id<>? AND status='approved' AND start_date<=? AND end_date>=?").bind(leave.teacher_id,leave.id,leave.end_date,leave.start_date).first();
       if(overlap)return fail("This leave overlaps another approved leave.",409,request);
     }
@@ -130,26 +186,26 @@ export async function handleStudyRequest(request,env,user,account,path,method){
   const materialDownload=path.match(/^\/api\/materials\/([0-9a-f-]+)\/download$/i);
   if(materialDownload&&method==="GET"){
     const row=teacher
-      ? await env.DB.prepare("SELECT r2_object_key,file_name,mime_type FROM study_materials WHERE id=? AND deleted_at IS NULL AND (teacher_id=? OR EXISTS (SELECT 1 FROM batch_teachers bt WHERE bt.batch_id=study_materials.batch_id AND bt.teacher_id=?))").bind(materialDownload[1],user.id,user.id).first()
+      ? await env.DB.prepare(`SELECT study_materials.r2_object_key,study_materials.file_name,study_materials.mime_type FROM study_materials JOIN batches b ON b.id=study_materials.batch_id WHERE study_materials.id=? AND study_materials.deleted_at IS NULL AND (study_materials.teacher_id=? OR EXISTS (SELECT 1 FROM batch_teachers bt WHERE bt.batch_id=study_materials.batch_id AND bt.teacher_id=?) OR ${teacherCoveragePredicate("b")})`).bind(materialDownload[1],user.id,user.id,user.id).first()
       : student?await env.DB.prepare("SELECT r2_object_key,file_name,mime_type FROM study_materials WHERE id=? AND deleted_at IS NULL AND (visibility='all_students' OR EXISTS (SELECT 1 FROM batch_students bs WHERE bs.batch_id=study_materials.batch_id AND bs.student_id=? AND bs.status='active'))").bind(materialDownload[1],user.id).first():null;
     return download(env,request,row);
   }
   const submissionAttach=path.match(/^\/api\/submissions\/([0-9a-f-]+)\/attachments\/([0-9a-f-]+)\/download$/i);
   if(submissionAttach&&method==="GET"&&teacher){
-    const row=await env.DB.prepare("SELECT sa.r2_object_key,sa.file_name,sa.mime_type FROM submission_attachments sa JOIN assignment_submissions sub ON sub.id=sa.submission_id JOIN assignments a ON a.id=sub.assignment_id WHERE sub.id=? AND sa.id=? AND (a.teacher_id=? OR EXISTS (SELECT 1 FROM batch_teachers bt WHERE bt.batch_id=a.batch_id AND bt.teacher_id=?))").bind(submissionAttach[1],submissionAttach[2],user.id,user.id).first();
+    const row=await env.DB.prepare(`SELECT sa.r2_object_key,sa.file_name,sa.mime_type FROM submission_attachments sa JOIN assignment_submissions sub ON sub.id=sa.submission_id JOIN assignments a ON a.id=sub.assignment_id JOIN batches b ON b.id=a.batch_id WHERE sub.id=? AND sa.id=? AND (a.teacher_id=? OR EXISTS (SELECT 1 FROM batch_teachers bt WHERE bt.batch_id=a.batch_id AND bt.teacher_id=?) OR ${teacherCoveragePredicate("b")})`).bind(submissionAttach[1],submissionAttach[2],user.id,user.id,user.id).first();
     return download(env,request,row);
   }
   const attach=path.match(/^\/api\/assignments\/([0-9a-f-]+)\/attachments\/([0-9a-f-]+)\/download$/i);
   if(attach&&method==="GET"){
     const row=teacher
-      ? await env.DB.prepare("SELECT aa.r2_object_key,aa.file_name,aa.mime_type FROM assignment_attachments aa JOIN assignments a ON a.id=aa.assignment_id WHERE aa.id=? AND a.id=? AND (a.teacher_id=? OR EXISTS (SELECT 1 FROM batch_teachers bt WHERE bt.batch_id=a.batch_id AND bt.teacher_id=?))").bind(attach[2],attach[1],user.id,user.id).first()
+      ? await env.DB.prepare(`SELECT aa.r2_object_key,aa.file_name,aa.mime_type FROM assignment_attachments aa JOIN assignments a ON a.id=aa.assignment_id JOIN batches b ON b.id=a.batch_id WHERE aa.id=? AND a.id=? AND (a.teacher_id=? OR EXISTS (SELECT 1 FROM batch_teachers bt WHERE bt.batch_id=a.batch_id AND bt.teacher_id=?) OR ${teacherCoveragePredicate("b")})`).bind(attach[2],attach[1],user.id,user.id,user.id).first()
       : student?await env.DB.prepare("SELECT aa.r2_object_key,aa.file_name,aa.mime_type FROM assignment_attachments aa JOIN assignments a ON a.id=aa.assignment_id JOIN batch_students bs ON bs.batch_id=a.batch_id AND bs.student_id=? AND bs.status='active' WHERE aa.id=? AND a.id=? AND a.status='published'").bind(user.id,attach[2],attach[1]).first():null;
     return download(env,request,row);
   }
   const examUpload=path.match(/^\/api\/teacher\/exams\/([0-9a-f-]+)\/attachments$/i);
   if(examUpload&&method==="POST"&&teacher){
     let up;try{
-      const exam=await env.DB.prepare("SELECT id FROM exams WHERE id=? AND (created_by=? OR EXISTS (SELECT 1 FROM batch_teachers bt WHERE bt.batch_id=exams.batch_id AND bt.teacher_id=?))").bind(examUpload[1],user.id,user.id).first();
+      const exam=await env.DB.prepare(`SELECT exams.id FROM exams JOIN batches b ON b.id=exams.batch_id WHERE exams.id=? AND (exams.created_by=? OR EXISTS (SELECT 1 FROM batch_teachers bt WHERE bt.batch_id=exams.batch_id AND bt.teacher_id=?) OR ${teacherCoveragePredicate("b")})`).bind(examUpload[1],user.id,user.id,user.id).first();
       if(!exam)return fail("Exam not found or access denied.",404,request);
       up=await upload(request,env);
       if(!["application/pdf","application/vnd.openxmlformats-officedocument.wordprocessingml.document","application/vnd.openxmlformats-officedocument.presentationml.presentation"].includes(up.mime))throw new Error("Question paper must be PDF, DOCX or PPTX.");
@@ -159,12 +215,12 @@ export async function handleStudyRequest(request,env,user,account,path,method){
   }
   const examDownload=path.match(/^\/api\/exams\/([0-9a-f-]+)\/attachments\/([0-9a-f-]+)\/download$/i);
   if(examDownload&&method==="GET"){
-    const row=teacher?await env.DB.prepare("SELECT ea.r2_object_key,ea.file_name,ea.mime_type FROM exam_attachments ea JOIN exams e ON e.id=ea.exam_id WHERE ea.exam_id=? AND ea.id=? AND (e.created_by=? OR EXISTS (SELECT 1 FROM batch_teachers bt WHERE bt.batch_id=e.batch_id AND bt.teacher_id=?))").bind(examDownload[1],examDownload[2],user.id,user.id).first():student?await env.DB.prepare("SELECT ea.r2_object_key,ea.file_name,ea.mime_type FROM exam_attachments ea JOIN exams e ON e.id=ea.exam_id JOIN batch_students bs ON bs.batch_id=e.batch_id AND bs.student_id=? AND bs.status='active' WHERE ea.exam_id=? AND ea.id=? AND e.status IN ('scheduled','published','closed')").bind(user.id,examDownload[1],examDownload[2]).first():null;
+    const row=teacher?await env.DB.prepare(`SELECT ea.r2_object_key,ea.file_name,ea.mime_type FROM exam_attachments ea JOIN exams e ON e.id=ea.exam_id JOIN batches b ON b.id=e.batch_id WHERE ea.exam_id=? AND ea.id=? AND (e.created_by=? OR EXISTS (SELECT 1 FROM batch_teachers bt WHERE bt.batch_id=e.batch_id AND bt.teacher_id=?) OR ${teacherCoveragePredicate("b")})`).bind(examDownload[1],examDownload[2],user.id,user.id,user.id).first():student?await env.DB.prepare("SELECT ea.r2_object_key,ea.file_name,ea.mime_type FROM exam_attachments ea JOIN exams e ON e.id=ea.exam_id JOIN batch_students bs ON bs.batch_id=e.batch_id AND bs.student_id=? AND bs.status='active' WHERE ea.exam_id=? AND ea.id=? AND e.status IN ('scheduled','published','closed')").bind(user.id,examDownload[1],examDownload[2]).first():null;
     return download(env,request,row);
   }
   if(path==="/api/teacher/materials"&&method==="POST"&&teacher){
     let up;try{up=await upload(request,env);const title=txt(up.form.get("title"),180),description=txt(up.form.get("description"),2000)||null,bid=txt(up.form.get("batch_id"),80);
-      const b=await env.DB.prepare("SELECT b.id,b.class_id,b.subject_id FROM batches b JOIN batch_teachers bt ON bt.batch_id=b.id WHERE b.id=? AND bt.teacher_id=? AND b.status='active'").bind(bid,user.id).first();
+      const b=await env.DB.prepare(`SELECT b.id,b.class_id,b.subject_id FROM batches b WHERE b.id=? AND b.status='active' AND (EXISTS (SELECT 1 FROM batch_teachers bt WHERE bt.batch_id=b.id AND bt.teacher_id=?) OR ${teacherCoveragePredicate("b")})`).bind(bid,user.id,user.id).first();
       if(!title||!b)throw new Error("Enter a title and choose an active batch assigned to you.");
       const id=crypto.randomUUID();await env.DB.prepare("INSERT INTO study_materials(id,title,description,class_id,subject_id,batch_id,teacher_id,r2_object_key,file_name,mime_type,file_size_bytes,visibility) VALUES(?,?,?,?,?,?,?,?,?,?,?,'assigned')").bind(id,title,description,b.class_id,b.subject_id,b.id,user.id,up.key,up.name,up.mime,up.size).run();
       return json({success:true,id,title,file_name:up.name},201,request);
@@ -173,14 +229,14 @@ export async function handleStudyRequest(request,env,user,account,path,method){
   if(path==="/api/teacher/assignments"&&method==="POST"&&teacher){
     const b=await request.json().catch(()=>({})),title=txt(b.title,180),instructions=txt(b.instructions,6000)||null,bid=txt(b.batch_id,80),due=txt(b.due_at,40)||null,marks=b.max_marks===""||b.max_marks==null?null:Number(b.max_marks);
     if(!title||!bid||(marks!==null&&(!Number.isFinite(marks)||marks<0))||(due&&!Number.isFinite(Date.parse(due))))return fail("Enter a title, batch, valid due date and maximum marks.",400,request);
-    const batch=await env.DB.prepare("SELECT b.id,b.class_id,b.subject_id FROM batches b JOIN batch_teachers bt ON bt.batch_id=b.id WHERE b.id=? AND bt.teacher_id=? AND b.status='active'").bind(bid,user.id).first();
+    const batch=await env.DB.prepare(`SELECT b.id,b.class_id,b.subject_id FROM batches b WHERE b.id=? AND b.status='active' AND (EXISTS (SELECT 1 FROM batch_teachers bt WHERE bt.batch_id=b.id AND bt.teacher_id=?) OR ${teacherCoveragePredicate("b")})`).bind(bid,user.id,user.id).first();
     if(!batch)return fail("Choose an active batch assigned to you.",403,request);
     const id=crypto.randomUUID();await env.DB.prepare("INSERT INTO assignments(id,title,instructions,class_id,subject_id,batch_id,teacher_id,due_at,max_marks,status) VALUES(?,?,?,?,?,?,?,?,?,'published')").bind(id,title,instructions,batch.class_id,batch.subject_id,batch.id,user.id,due?new Date(Date.parse(due)).toISOString():null,marks).run();
     return json({success:true,id,status:"published"},201,request);
   }
   const assignmentAttach=path.match(/^\/api\/teacher\/assignments\/([0-9a-f-]+)\/attachments$/i);
   if(assignmentAttach&&method==="POST"&&teacher){
-    let up;try{const a=await env.DB.prepare("SELECT id FROM assignments WHERE id=? AND teacher_id=?").bind(assignmentAttach[1],user.id).first();if(!a)return fail("Assignment not found.",404,request);up=await upload(request,env);const id=crypto.randomUUID();await env.DB.prepare("INSERT INTO assignment_attachments(id,assignment_id,r2_object_key,file_name,mime_type,file_size_bytes) VALUES(?,?,?,?,?,?)").bind(id,a.id,up.key,up.name,up.mime,up.size).run();return json({success:true,id,file_name:up.name},201,request);}catch(e){if(up?.key)await env.STUDY_FILES_BUCKET?.delete(up.key);return fail(e.message,400,request);}
+    let up;try{const a=await env.DB.prepare(`SELECT a.id FROM assignments a JOIN batches b ON b.id=a.batch_id WHERE a.id=? AND (a.teacher_id=? OR ${teacherCoveragePredicate("b")})`).bind(assignmentAttach[1],user.id,user.id).first();if(!a)return fail("Assignment not found.",404,request);up=await upload(request,env);const id=crypto.randomUUID();await env.DB.prepare("INSERT INTO assignment_attachments(id,assignment_id,r2_object_key,file_name,mime_type,file_size_bytes) VALUES(?,?,?,?,?,?)").bind(id,a.id,up.key,up.name,up.mime,up.size).run();return json({success:true,id,file_name:up.name},201,request);}catch(e){if(up?.key)await env.STUDY_FILES_BUCKET?.delete(up.key);return fail(e.message,400,request);}
   }
   if(path==="/api/student/assignments"&&method==="GET"&&student){
     const rows=await env.DB.prepare("SELECT a.id,a.title,a.instructions,a.due_at,a.max_marks,b.batch_name,sub.id submission_id,sub.status submission_status,sub.submitted_at,sub.marks_awarded,sub.teacher_feedback FROM assignments a JOIN batches b ON b.id=a.batch_id JOIN batch_students bs ON bs.batch_id=b.id AND bs.student_id=? AND bs.status='active' LEFT JOIN assignment_submissions sub ON sub.assignment_id=a.id AND sub.student_id=? WHERE a.status='published' AND b.status='active' ORDER BY a.due_at").bind(user.id,user.id).all();
@@ -203,13 +259,13 @@ export async function handleStudyRequest(request,env,user,account,path,method){
   }
   const teacherSubs=path.match(/^\/api\/teacher\/assignments\/([0-9a-f-]+)\/submissions$/i);
   if(teacherSubs&&method==="GET"&&teacher){
-    const a=await env.DB.prepare("SELECT id,title,max_marks FROM assignments WHERE id=? AND (teacher_id=? OR EXISTS (SELECT 1 FROM batch_teachers bt WHERE bt.batch_id=assignments.batch_id AND bt.teacher_id=?))").bind(teacherSubs[1],user.id,user.id).first();if(!a)return fail("Assignment not found or access denied.",404,request);
+    const a=await env.DB.prepare(`SELECT a.id,a.title,a.max_marks FROM assignments a JOIN batches b ON b.id=a.batch_id WHERE a.id=? AND (a.teacher_id=? OR EXISTS (SELECT 1 FROM batch_teachers bt WHERE bt.batch_id=a.batch_id AND bt.teacher_id=?) OR ${teacherCoveragePredicate("b")})`).bind(teacherSubs[1],user.id,user.id,user.id).first();if(!a)return fail("Assignment not found or access denied.",404,request);
     const subs=await env.DB.prepare("SELECT sub.id submission_id,u.full_name student_name,u.email,sub.answer_text,sub.submitted_at,sub.marks_awarded,sub.teacher_feedback,sub.status FROM assignment_submissions sub JOIN users u ON u.id=sub.student_id WHERE sub.assignment_id=? ORDER BY sub.submitted_at DESC").bind(a.id).all();
     const files=await env.DB.prepare("SELECT sa.id,sa.submission_id,sa.file_name FROM submission_attachments sa JOIN assignment_submissions sub ON sub.id=sa.submission_id WHERE sub.assignment_id=?").bind(a.id).all();return json({success:true,assignment:a,submissions:subs.results||[],attachments:files.results||[]},200,request);
   }
   const grade=path.match(/^\/api\/teacher\/submissions\/([0-9a-f-]+)\/grade$/i);
   if(grade&&method==="POST"&&teacher){
-    const b=await request.json().catch(()=>({})),marks=Number(b.marks_awarded),sub=await env.DB.prepare("SELECT sub.id,a.max_marks FROM assignment_submissions sub JOIN assignments a ON a.id=sub.assignment_id WHERE sub.id=? AND (a.teacher_id=? OR EXISTS (SELECT 1 FROM batch_teachers bt WHERE bt.batch_id=a.batch_id AND bt.teacher_id=?))").bind(grade[1],user.id,user.id).first();
+    const b=await request.json().catch(()=>({})),marks=Number(b.marks_awarded),sub=await env.DB.prepare(`SELECT sub.id,a.max_marks FROM assignment_submissions sub JOIN assignments a ON a.id=sub.assignment_id JOIN batches b ON b.id=a.batch_id WHERE sub.id=? AND (a.teacher_id=? OR EXISTS (SELECT 1 FROM batch_teachers bt WHERE bt.batch_id=a.batch_id AND bt.teacher_id=?) OR ${teacherCoveragePredicate("b")})`).bind(grade[1],user.id,user.id,user.id).first();
     if(!sub)return fail("Submission not found or access denied.",404,request);if(!Number.isFinite(marks)||marks<0||(sub.max_marks!==null&&marks>Number(sub.max_marks)))return fail("Marks must be between zero and the maximum marks.",400,request);
     await env.DB.prepare("UPDATE assignment_submissions SET marks_awarded=?,teacher_feedback=?,status='evaluated' WHERE id=?").bind(marks,txt(b.teacher_feedback,3000)||null,sub.id).run();return json({success:true,status:"evaluated"},200,request);
   }
@@ -255,9 +311,9 @@ export async function handleStudyRequest(request,env,user,account,path,method){
   }
   if(teacher){
     const am=path.match(/^\/api\/teacher\/live-classes\/([0-9a-f-]+)\/attendance$/i),sm=path.match(/^\/api\/teacher\/live-classes\/([0-9a-f-]+)\/status$/i);
-    if(am&&method==="GET"){const cls=await env.DB.prepare("SELECT id,batch_id,title FROM live_classes lc WHERE id=? AND (teacher_id=? OR EXISTS (SELECT 1 FROM teacher_coverage_assignments tc WHERE tc.status='active' AND tc.substitute_teacher_id=? AND date(lc.starts_at) BETWEEN tc.effective_from AND tc.effective_to AND ((tc.scope_type='batch' AND tc.batch_id=lc.batch_id) OR (tc.scope_type='class_subject' AND tc.class_id=lc.class_id AND tc.subject_id=lc.subject_id))))").bind(am[1],user.id,user.id).first();if(!cls)return fail("Class not found.",404,request);const rows=await env.DB.prepare("SELECT u.id student_id,u.full_name student_name,u.email,la.attendance_status FROM batch_students bs JOIN users u ON u.id=bs.student_id LEFT JOIN live_class_attendance la ON la.live_class_id=? AND la.student_id=u.id WHERE bs.batch_id=? AND bs.status='active' AND u.status='approved' AND u.deleted_at IS NULL ORDER BY u.full_name").bind(cls.id,cls.batch_id).all();return json({success:true,class:cls,students:rows.results||[]},200,request);}
-    if(am&&method==="POST"){const cls=await env.DB.prepare("SELECT id,batch_id FROM live_classes lc WHERE id=? AND (teacher_id=? OR EXISTS (SELECT 1 FROM teacher_coverage_assignments tc WHERE tc.status='active' AND tc.substitute_teacher_id=? AND date(lc.starts_at) BETWEEN tc.effective_from AND tc.effective_to AND ((tc.scope_type='batch' AND tc.batch_id=lc.batch_id) OR (tc.scope_type='class_subject' AND tc.class_id=lc.class_id AND tc.subject_id=lc.subject_id))))").bind(am[1],user.id,user.id).first();if(!cls)return fail("Class not found.",404,request);const b=await request.json().catch(()=>({})),list=Array.isArray(b.attendance)?b.attendance:[],allowed=["present","late","absent","excused"];if(!list.length||list.length>250)return fail("Select attendance for students.",400,request);for(const item of list){const sid=txt(item.student_id,80),status=txt(item.attendance_status,20);if(!allowed.includes(status))return fail("Invalid attendance status.",400,request);const enrolled=await env.DB.prepare("SELECT 1 ok FROM batch_students WHERE batch_id=? AND student_id=? AND status='active'").bind(cls.batch_id,sid).first();if(!enrolled)return fail("Student is not actively enrolled.",403,request);await env.DB.prepare("INSERT INTO live_class_attendance(id,live_class_id,student_id,attendance_status,marked_by) VALUES(?,?,?,?,?) ON CONFLICT(live_class_id,student_id) DO UPDATE SET attendance_status=excluded.attendance_status,marked_by=excluded.marked_by").bind(crypto.randomUUID(),cls.id,sid,status,user.id).run();}return json({success:true,saved:list.length},200,request);}
-    if(sm&&method==="PATCH"){const b=await request.json().catch(()=>({})),status=txt(b.status,20);if(!["scheduled","live","completed","cancelled"].includes(status))return fail("Invalid class status.",400,request);const result=await env.DB.prepare("UPDATE live_classes SET status=?,updated_at=datetime('now') WHERE id=? AND (teacher_id=? OR EXISTS (SELECT 1 FROM teacher_coverage_assignments tc WHERE tc.status='active' AND tc.substitute_teacher_id=? AND date(live_classes.starts_at) BETWEEN tc.effective_from AND tc.effective_to AND ((tc.scope_type='batch' AND tc.batch_id=live_classes.batch_id) OR (tc.scope_type='class_subject' AND tc.class_id=live_classes.class_id AND tc.subject_id=live_classes.subject_id))))").bind(status,sm[1],user.id,user.id).run();if(!result.meta?.changes)return fail("Class not found.",404,request);return json({success:true},200,request);}
+    if(am&&method==="GET"){const cls=await env.DB.prepare("SELECT id,batch_id,title FROM live_classes lc WHERE id=? AND (teacher_id=? OR EXISTS (SELECT 1 FROM teacher_coverage_assignments tc WHERE tc.status='active' AND tc.substitute_teacher_id=? AND date(lc.starts_at,'+5 hours','+30 minutes') BETWEEN tc.effective_from AND tc.effective_to AND ((tc.scope_type='batch' AND tc.batch_id=lc.batch_id) OR (tc.scope_type='class_subject' AND tc.class_id=lc.class_id AND tc.subject_id=lc.subject_id AND NOT EXISTS (SELECT 1 FROM teacher_coverage_assignments tb WHERE tb.status='active' AND tb.scope_type='batch' AND tb.batch_id=lc.batch_id AND date(lc.starts_at,'+5 hours','+30 minutes') BETWEEN tb.effective_from AND tb.effective_to)))))").bind(am[1],user.id,user.id).first();if(!cls)return fail("Class not found.",404,request);const rows=await env.DB.prepare("SELECT u.id student_id,u.full_name student_name,u.email,la.attendance_status FROM batch_students bs JOIN users u ON u.id=bs.student_id LEFT JOIN live_class_attendance la ON la.live_class_id=? AND la.student_id=u.id WHERE bs.batch_id=? AND bs.status='active' AND u.status='approved' AND u.deleted_at IS NULL ORDER BY u.full_name").bind(cls.id,cls.batch_id).all();return json({success:true,class:cls,students:rows.results||[]},200,request);}
+    if(am&&method==="POST"){const cls=await env.DB.prepare("SELECT id,batch_id FROM live_classes lc WHERE id=? AND (teacher_id=? OR EXISTS (SELECT 1 FROM teacher_coverage_assignments tc WHERE tc.status='active' AND tc.substitute_teacher_id=? AND date(lc.starts_at,'+5 hours','+30 minutes') BETWEEN tc.effective_from AND tc.effective_to AND ((tc.scope_type='batch' AND tc.batch_id=lc.batch_id) OR (tc.scope_type='class_subject' AND tc.class_id=lc.class_id AND tc.subject_id=lc.subject_id AND NOT EXISTS (SELECT 1 FROM teacher_coverage_assignments tb WHERE tb.status='active' AND tb.scope_type='batch' AND tb.batch_id=lc.batch_id AND date(lc.starts_at,'+5 hours','+30 minutes') BETWEEN tb.effective_from AND tb.effective_to)))))").bind(am[1],user.id,user.id).first();if(!cls)return fail("Class not found.",404,request);const b=await request.json().catch(()=>({})),list=Array.isArray(b.attendance)?b.attendance:[],allowed=["present","late","absent","excused"];if(!list.length||list.length>250)return fail("Select attendance for students.",400,request);for(const item of list){const sid=txt(item.student_id,80),status=txt(item.attendance_status,20);if(!allowed.includes(status))return fail("Invalid attendance status.",400,request);const enrolled=await env.DB.prepare("SELECT 1 ok FROM batch_students WHERE batch_id=? AND student_id=? AND status='active'").bind(cls.batch_id,sid).first();if(!enrolled)return fail("Student is not actively enrolled.",403,request);await env.DB.prepare("INSERT INTO live_class_attendance(id,live_class_id,student_id,attendance_status,marked_by) VALUES(?,?,?,?,?) ON CONFLICT(live_class_id,student_id) DO UPDATE SET attendance_status=excluded.attendance_status,marked_by=excluded.marked_by").bind(crypto.randomUUID(),cls.id,sid,status,user.id).run();}return json({success:true,saved:list.length},200,request);}
+    if(sm&&method==="PATCH"){const b=await request.json().catch(()=>({})),status=txt(b.status,20);if(!["scheduled","live","completed","cancelled"].includes(status))return fail("Invalid class status.",400,request);const result=await env.DB.prepare("UPDATE live_classes SET status=?,updated_at=datetime('now') WHERE id=? AND (teacher_id=? OR EXISTS (SELECT 1 FROM teacher_coverage_assignments tc WHERE tc.status='active' AND tc.substitute_teacher_id=? AND date(live_classes.starts_at,'+5 hours','+30 minutes') BETWEEN tc.effective_from AND tc.effective_to AND ((tc.scope_type='batch' AND tc.batch_id=live_classes.batch_id) OR (tc.scope_type='class_subject' AND tc.class_id=live_classes.class_id AND tc.subject_id=live_classes.subject_id AND NOT EXISTS (SELECT 1 FROM teacher_coverage_assignments tb WHERE tb.status='active' AND tb.scope_type='batch' AND tb.batch_id=live_classes.batch_id AND date(live_classes.starts_at,'+5 hours','+30 minutes') BETWEEN tb.effective_from AND tb.effective_to)))))").bind(status,sm[1],user.id,user.id).run();if(!result.meta?.changes)return fail("Class not found.",404,request);return json({success:true},200,request);}
   }
   return null;
 }

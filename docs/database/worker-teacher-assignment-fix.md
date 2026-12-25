@@ -50,7 +50,7 @@ The `Number()` conversions match the integer class/subject IDs in the existing s
 ## Important: do not deploy this fragment alone
 - The complete Worker source is not currently present in the GitHub repository root; the repository currently contains the portal frontend files. The Worker source reviewed so far was supplied separately.
 - This document is a proposed code correction, not a committed Worker deployment.
-- Before changing the deployed Worker, place the complete current Worker source under version control (for example, `worker/src/index.js`) and review the exact current deployed version. Do not replace the Worker with a partial file.
+- Before changing the deployed Worker, place the complete current Worker source under version control (for example, `worker/index.js`, the canonical Worker source) and review the exact current deployed version. Do not replace the Worker with a partial file.
 - Test this handler against a disposable copy of the D1 schema, including: valid assignment, duplicate assignment, unknown teacher, inactive teacher, invalid class/subject IDs.
 - This correction addresses the integer-ID mismatch only. It does not yet implement the new effective-dated primary/substitute assignment model.
 

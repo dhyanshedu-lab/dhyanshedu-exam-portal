@@ -1,3 +1,24 @@
+# DhyanshEdu API Worker (`dhyanshedu-api`)
+
+## Canonical source
+
+`worker/index.js`, `worker/study.js` and `worker/fees.js` are the **single canonical source** for the
+`dhyanshedu-api` Cloudflare Worker. They match the deployed production Worker byte-for-byte (as audited
+on 2026-12-25). The older, diverged copies in `worker/src/` are now exact byte-for-byte mirrors of `worker/*.js`.
+They are kept only because `.github/workflows/validate.yml` still syntax-checks `worker/src/*.js`, and
+updating that workflow file requires a GitHub token with the `workflow` scope. `scripts/validate_worker_sql.py`
+validates the canonical `worker/*.js` files and fails if any `worker/src/*.js` copy drifts from them.
+Once `validate.yml` is repointed at `worker/*.js`, `worker/src/` can be deleted.
+`.github/workflows/worker-qa.yml` already checks `worker/*.js`.
+
+`scripts/live_d1_schema_fixture.json` is a snapshot of the live production D1 schema
+(`dhyanshedu-portal-db`) used by `scripts/validate_worker_sql.py`. Refresh it from production when the
+live schema changes.
+
+Deploying the Worker is a manual, reviewed step. Merging to `main` does not deploy the Worker.
+
+---
+
 # DhyanshEdu Worker source audit and deployment record
 
 This branch captures the Cloudflare Worker modules for `dhyanshedu-api` and records the production release.
