@@ -3,14 +3,15 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex, nofollow">
 <meta name="description" content="DhyanshEdu learning and examination portal. Learn Smart. Achieve More.">
 <title>DhyanshEdu | Learning & Exam Portal</title>
 <link rel="icon" type="image/png" href="./favicon.png">
 <meta name="theme-color" content="#0A1628">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link href="https://fonts.googleapis.com/css2?family=Poppins:wght@300;400;500;600;700;800&family=Playfair+Display:ital,wght@0,700;1,700&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="./styles.css">
+<link href="https://fonts.googleapis.com/css2?family=Poppins:wght@300;400;500;600;700;800&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="./styles.css?v=20261225-ux1">
 </head>
 <body>
 <main id="app">
@@ -22,9 +23,9 @@
       <h1>Your learning journey,<br><span>one test at a time.</span></h1>
       <p class="muted">A dedicated space for students, teachers and administrators.</p>
       <div class="login-points">
-        <div><span class="point-icon">✓</span> Practice and scheduled examinations</div>
-        <div><span class="point-icon">✓</span> Progress and performance insights</div>
-        <div><span class="point-icon">✓</span> Secure role-based access</div>
+        <div><span class="point-icon" aria-hidden="true">✓</span> Practice and scheduled examinations</div>
+        <div><span class="point-icon" aria-hidden="true">✓</span> Progress and performance insights</div>
+        <div><span class="point-icon" aria-hidden="true">✓</span> Secure role-based access</div>
       </div>
     </div>
     <p class="copyright">© <span id="year"></span> DhyanshEdu</p>
@@ -49,7 +50,8 @@
       </form>
       <div class="login-foot">
         <p class="muted">Choose your portal: <a href="./?role=admin">Admin</a> · <a href="./?role=teacher">Teacher</a> · <a href="./?role=student">Student</a></p>
-        <a href="https://dhyanshedu.com">← Back to DhyanshEdu website</a>
+        <p class="muted login-account-note">Accounts are created by DhyanshEdu after enrolment. Need help? <a href="https://wa.me/918500900658" target="_blank" rel="noopener noreferrer">WhatsApp +91 85009 00658</a></p>
+        <nav class="portal-links" aria-label="DhyanshEdu links"><a href="https://dhyanshedu.com/">DhyanshEdu website</a><a href="https://mathwrite.dhyanshedu.com/">AI Math Solver</a><a href="https://dhyanshedu.com/privacy.html">Privacy Policy</a><a href="https://dhyanshedu.com/terms.html">Terms of Service</a></nav>
       </div>
     </div>
   </div>
@@ -106,30 +108,32 @@
 </section>
 
 <section id="dashboard-view" class="dashboard hidden">
-  <aside class="sidebar">
+  <div id="nav-backdrop" class="nav-backdrop" aria-hidden="true"></div>
+  <aside class="sidebar" id="portal-sidebar" aria-label="Portal navigation">
     <a class="brand side-brand" href="#"><span class="brand-mark"><img src="./logo.png" alt="DhyanshEdu logo"></span><span>Dhyansh<span class="gold">Edu</span></span></a>
     <p class="side-label">WORKSPACE</p>
     <nav>
-      <a class="nav-item active" data-page="overview" href="#overview"><span>▦</span> Overview</a>
-      <a class="nav-item" data-page="teachers" data-admin-only href="#teachers"><span>♙</span> Teachers</a>
-      <a class="nav-item" data-page="classes" data-admin-only href="#classes"><span>▣</span> Classes</a>
-      <a class="nav-item" data-page="subjects" data-admin-only href="#subjects"><span>◈</span> Subjects</a>
-      <a class="nav-item" data-page="batches" data-admin-only href="#batches"><span>▤</span> Batches</a>
-      <a class="nav-item" data-page="assignments" data-admin-only href="#assignments"><span>⇄</span> Teacher assignments</a>
-      <a class="nav-item" data-page="students" data-admin-only href="#students"><span>♧</span> Students</a>
-      <a class="nav-item" data-page="exam-monitoring" data-admin-only href="#exam-monitoring"><span>▥</span> Exam monitoring</a>
-      <a class="nav-item" data-page="live-classes" data-admin-only href="#live-classes"><span>◷</span> Live classes</a>
-      <a class="nav-item" data-page="fees" data-admin-only href="#fees"><span>₹</span> Fee management</a>
-      <a class="nav-item" data-page="enquiries" data-admin-only href="#enquiries"><span>✉</span> Website enquiries</a>
-      <a class="nav-item" data-page="system-health" data-admin-only href="#system-health"><span>◉</span> System health & usage</a>
+      <a class="nav-item active" data-page="overview" href="#overview"><span aria-hidden="true">▦</span> Overview</a>
+      <a class="nav-item" data-page="teachers" data-admin-only href="#teachers"><span aria-hidden="true">♙</span> Teachers</a>
+      <a class="nav-item" data-page="classes" data-admin-only href="#classes"><span aria-hidden="true">▣</span> Classes</a>
+      <a class="nav-item" data-page="subjects" data-admin-only href="#subjects"><span aria-hidden="true">◈</span> Subjects</a>
+      <a class="nav-item" data-page="batches" data-admin-only href="#batches"><span aria-hidden="true">▤</span> Batches</a>
+      <a class="nav-item" data-page="assignments" data-admin-only href="#assignments"><span aria-hidden="true">⇄</span> Teacher assignments</a>
+      <a class="nav-item" data-page="students" data-admin-only href="#students"><span aria-hidden="true">♧</span> Students</a>
+      <a class="nav-item" data-page="exam-monitoring" data-admin-only href="#exam-monitoring"><span aria-hidden="true">▥</span> Exam monitoring</a>
+      <a class="nav-item" data-page="live-classes" data-admin-only href="#live-classes"><span aria-hidden="true">◷</span> Live classes</a>
+      <a class="nav-item" data-page="fees" data-admin-only href="#fees"><span aria-hidden="true">₹</span> Fee management</a>
+      <a class="nav-item" data-page="enquiries" data-admin-only href="#enquiries"><span aria-hidden="true">✉</span> Website enquiries</a>
+      <a class="nav-item" data-page="system-health" data-admin-only href="#system-health"><span aria-hidden="true">◉</span> System health & usage</a>
     </nav>
     <div class="sidebar-bottom">
-      <div class="secure-note"><span>●</span><div><b>Secure workspace</b><small>Role-based access enabled</small></div></div>
+      <div class="secure-note"><span aria-hidden="true">●</span><div><b>Secure workspace</b><small>Role-based access enabled</small></div></div>
     </div>
   </aside>
   <section class="main-area">
     <header class="topbar">
-      <div><p class="eyebrow">DHYANSHEDU / ADMINISTRATION</p><h1 id="welcome-title">Dashboard</h1></div>
+      <button id="mobile-nav-toggle" class="mobile-nav-toggle" type="button" aria-controls="portal-sidebar" aria-expanded="false" aria-label="Open navigation menu"><span aria-hidden="true">☰</span></button>
+      <div class="topbar-title"><p class="eyebrow">DHYANSHEDU / ADMINISTRATION</p><h1 id="welcome-title">Dashboard</h1></div>
       <div class="topbar-actions"><div class="user-chip"><span class="avatar" id="avatar">A</span><span><b id="user-name">Administrator</b><small id="user-role">Admin</small></span></div><button id="signout-button" class="signout topbar-signout" type="button">↪ Sign out</button></div>
     </header>
     <div class="content">
@@ -137,10 +141,10 @@
         <div class="welcome-banner"><div><p class="eyebrow light">YOUR LEARNING PLATFORM</p><h2>Good to have you here.</h2><p>Here’s an overview of your DhyanshEdu examination workspace.</p></div><img class="banner-logo" src="./logo.png" alt="DhyanshEdu"></div>
         <div class="section-heading"><div><h2>Platform overview</h2><p class="muted">Live counts from Cloudflare D1</p></div><span class="live-tag"><i></i> Connected</span></div>
         <div class="stats-grid">
-          <article class="stat-card"><div class="stat-icon purple">♙</div><p>Total teachers</p><strong id="teacher-count">—</strong><small>Registered teacher profiles</small></article>
-          <article class="stat-card"><div class="stat-icon blue">♧</div><p>Total students</p><strong id="student-count">—</strong><small>Registered student profiles</small></article>
-          <article class="stat-card"><div class="stat-icon gold-bg">▤</div><p>Examinations</p><strong id="exam-count">—</strong><small>Across all subjects</small></article>
-          <article class="stat-card"><div class="stat-icon green">◷</div><p>Exam attempts</p><strong id="attempt-count">—</strong><small>Student attempts recorded</small></article>
+          <article class="stat-card"><div class="stat-icon purple" aria-hidden="true">♙</div><p>Total teachers</p><strong id="teacher-count">—</strong><small>Registered teacher profiles</small></article>
+          <article class="stat-card"><div class="stat-icon blue" aria-hidden="true">♧</div><p>Total students</p><strong id="student-count">—</strong><small>Registered student profiles</small></article>
+          <article class="stat-card"><div class="stat-icon gold-bg" aria-hidden="true">▤</div><p>Examinations</p><strong id="exam-count">—</strong><small>Across all subjects</small></article>
+          <article class="stat-card"><div class="stat-icon green" aria-hidden="true">◷</div><p>Exam attempts</p><strong id="attempt-count">—</strong><small>Student attempts recorded</small></article>
         </div>
         <div class="section-heading lower"><div><h2>Setup & activity</h2><p class="muted">Live counts from your DhyanshEdu portal database</p></div></div>
         <div class="setup-grid">
@@ -170,19 +174,19 @@
           <div><label for="academic-year-start">Start date (optional)</label><input id="academic-year-start" type="date"></div>
           <div><label for="academic-year-end">End date (optional)</label><input id="academic-year-end" type="date"></div>
           <button class="btn btn-primary" type="submit">+ Add academic year</button>
-        </form><p class="hint">Mark the current year active after adding it. Only the active year is offered when creating new classes and batches.</p><div id="academic-year-list" class="table-scroll"></div><p id="academic-year-message" class="message"></p></div>
+        </form><p class="hint">Mark the current year active after adding it. Only the active year is offered when creating new classes and batches.</p><div id="academic-year-list" class="table-scroll"></div><p id="academic-year-message" class="message" role="status"></p></div>
         <div class="form-card"><form id="class-form" class="inline-form">
           <div><label for="class-curriculum">School curriculum</label><select id="class-curriculum" required><option value="">Select curriculum</option></select></div>
           <div><label for="class-name">Class name</label><input id="class-name" required maxlength="80" placeholder="e.g. Class 11"></div>
           <div><label for="class-section">Section (optional)</label><input id="class-section" maxlength="30" placeholder="e.g. A"></div>
           <div><label for="class-year">Academic year</label><select id="class-year" required><option value="">Select active academic year</option></select></div>
           <button class="btn btn-primary" id="save-class-button" type="submit">+ Add class</button>
-        </form><p id="class-message" class="message"></p></div>
+        </form><p id="class-message" class="message" role="status"></p></div>
         <div class="table-card"><div class="table-heading"><h3>Classes</h3></div><div class="table-scroll"><table><thead><tr><th>Class</th><th>Section</th><th>Academic year</th><th>Status</th><th>Action</th></tr></thead><tbody id="class-list"></tbody></table></div></div>
       </section>
       <section id="subjects-page" class="hidden">
         <div class="section-heading page-title"><div><h2>Subject management</h2><p class="muted">Mathematics is the initial subject. Add Physics, Chemistry or others when offered.</p></div></div>
-        <div class="form-card"><form id="subject-form" class="inline-form"><div><label for="subject-name">Subject name</label><input id="subject-name" required maxlength="80" placeholder="e.g. Mathematics"></div><button class="btn btn-primary" id="save-subject-button" type="submit">+ Add subject</button></form><p id="subject-message" class="message"></p></div>
+        <div class="form-card"><form id="subject-form" class="inline-form"><div><label for="subject-name">Subject name</label><input id="subject-name" required maxlength="80" placeholder="e.g. Mathematics"></div><button class="btn btn-primary" id="save-subject-button" type="submit">+ Add subject</button></form><p id="subject-message" class="message" role="status"></p></div>
         <div class="table-card"><div class="table-heading"><h3>Subjects</h3></div><div class="table-scroll"><table><thead><tr><th>Subject</th><th>Status</th><th>Action</th></tr></thead><tbody id="subject-list"></tbody></table></div></div>
       </section>
       <section id="batches-page" class="hidden">
@@ -198,13 +202,13 @@
           <div><label for="batch-start">Start date</label><input id="batch-start" type="date"></div>
           <div><label for="batch-end">End date</label><input id="batch-end" type="date"></div>
           <button class="btn btn-primary" id="save-batch-button" type="submit">+ Create batch</button>
-        </form><p id="batch-message" class="message"></p></div>
+        </form><p id="batch-message" class="message" role="status"></p></div>
         <div class="table-card"><div class="table-heading"><h3>Batches</h3></div><div class="table-scroll"><table><thead><tr><th>Batch</th><th>Class</th><th>Subject</th><th>Type</th><th>Status</th><th>Action</th></tr></thead><tbody id="batch-list"></tbody></table></div></div>
         <div class="form-card"><h3>Assign teacher and enroll student</h3><div class="form-grid">
           <div><label for="manage-batch">Select batch</label><select id="manage-batch"><option value="">Select batch</option></select></div>
           <form id="batch-teacher-form"><label for="batch-teacher">Approved teacher</label><select id="batch-teacher" required><option value="">Select teacher</option></select><button class="btn btn-primary" type="submit">Assign teacher</button></form>
           <form id="batch-student-form"><label for="batch-student">Approved student</label><select id="batch-student" required><option value="">Select student</option></select><button class="btn btn-primary" type="submit">Enroll student</button></form>
-        </div><p id="batch-assign-message" class="message"></p></div>
+        </div><p id="batch-assign-message" class="message" role="status"></p></div>
       </section>
       <section id="assignments-page" class="hidden">
         <div class="section-heading page-title"><div><h2>Teacher assignments</h2><p class="muted">Assign approved teachers to classes and subjects.</p></div></div>
@@ -213,7 +217,7 @@
           <div><label for="assignment-class">Class</label><select id="assignment-class" required><option value="">Select class</option></select></div>
           <div><label for="assignment-subject">Subject</label><select id="assignment-subject" required><option value="">Select subject</option></select></div>
           <button class="btn btn-primary" type="submit">Assign teacher</button>
-        </form><p id="assignment-message" class="message"></p></div>
+        </form><p id="assignment-message" class="message" role="status"></p></div>
         <div class="table-card"><div class="table-heading"><h3>Current assignments</h3></div><div class="table-scroll"><table><thead><tr><th>Teacher</th><th>Class</th><th>Subject</th><th>Action</th></tr></thead><tbody id="assignment-list"></tbody></table></div></div>
       </section>
       <section id="students-page" class="hidden">
@@ -222,7 +226,7 @@
           <div><label for="student-full-name">Student full name</label><input id="student-full-name" required maxlength="120" placeholder="Student name"></div>
           <div><label for="student-email">Student email</label><input id="student-email" type="email" required placeholder="student@example.com"></div>
           <button class="btn btn-primary" id="save-student-button" type="submit">+ Invite student</button>
-        </form><p id="student-message" class="message"></p></div>
+        </form><p id="student-message" class="message" role="status"></p></div>
         <div class="table-card"><div class="table-heading"><h3>Students</h3><p class="muted">Pending students need Admin approval before signing in.</p></div><div class="table-scroll"><table><thead><tr><th>Name</th><th>Email</th><th>Status</th><th>Manage status</th></tr></thead><tbody id="student-list"></tbody></table></div></div>
         <div class="form-card"><h3>Set student class entitlement</h3><p class="muted">Set the total number of classes for each student in a batch. Progress is calculated from completed lessons and attendance.</p>
           <form id="student-entitlement-form" class="form-grid">
@@ -230,7 +234,7 @@
             <div><label for="entitlement-batch">Batch</label><select id="entitlement-batch" required><option value="">Select batch</option></select></div>
             <div><label for="entitlement-total">Total classes</label><input id="entitlement-total" type="number" min="1" max="10000" required></div>
             <div><button class="btn btn-primary" type="submit">Save class entitlement</button></div>
-          </form><p id="entitlement-message" class="message"></p>
+          </form><p id="entitlement-message" class="message" role="status"></p>
         </div>
         <div class="table-card"><div class="table-heading"><h3>Teacher leave requests</h3><button id="refresh-teacher-leaves" class="btn btn-secondary btn-small" type="button">Refresh</button></div><div class="table-scroll"><table><thead><tr><th>Teacher</th><th>Dates</th><th>Reason</th><th>Status</th><th>Review</th></tr></thead><tbody id="admin-teacher-leaves"><tr><td colspan="5">Loading…</td></tr></tbody></table></div></div>
       </section>
@@ -259,7 +263,7 @@
           <div class="full"><label for="fee-plan-inclusions">Inclusions (public)</label><textarea id="fee-plan-inclusions" rows="2" maxlength="3000"></textarea></div>
           <div class="full"><label for="fee-plan-terms">Terms (public)</label><textarea id="fee-plan-terms" rows="2" maxlength="3000"></textarea></div>
           <div><button class="btn btn-primary" type="submit">Save draft plan</button><button id="cancel-fee-plan-edit" class="btn btn-secondary" type="button" hidden>Cancel edit</button></div>
-        </form><p id="fee-plan-message" class="message"></p></div>
+        </form><p id="fee-plan-message" class="message" role="status"></p></div>
         <div class="table-card"><div class="table-heading"><h3>Fee plans</h3><p class="muted">Plans remain private drafts until you publish them.</p></div><div class="table-scroll"><table><thead><tr><th>Plan</th><th>Country / Scope</th><th>Frequency</th><th>Amount</th><th>Effective dates</th><th>Public status</th><th>Action</th></tr></thead><tbody id="fee-plan-list"><tr><td colspan="7">Loading…</td></tr></tbody></table></div></div>
         <div class="form-card"><h3>Create student fee account</h3><form id="fee-account-form" class="form-grid">
           <div><label for="fee-account-student">Student</label><select id="fee-account-student" required><option value="">Select approved student</option></select></div>
@@ -273,18 +277,18 @@
           <div><label for="fee-account-installments">Number of monthly instalments</label><input id="fee-account-installments" type="number" min="1" max="24" value="1"></div>
           <div class="full"><label for="fee-account-notes">Internal notes</label><textarea id="fee-account-notes" rows="2" maxlength="2000"></textarea></div>
           <div><button class="btn btn-primary" type="submit">Create fee account</button></div>
-        </form><p class="hint">The agreed total is stored against the student and will not change if the public fee plan changes.</p><p id="fee-account-message" class="message"></p></div>
-        <div class="table-card"><div class="table-heading"><h3>Student fee accounts</h3><p class="muted">Outstanding balances are calculated from the agreed fee, recorded payments and adjustments.</p></div><div class="table-scroll"><table><thead><tr><th>Student</th><th>Description</th><th>Agreed fee</th><th>Paid</th><th>Outstanding</th><th>Due date</th><th>Status</th><th>Actions</th></tr></thead><tbody id="fee-account-list"><tr><td colspan="8">Loading…</td></tr></tbody></table></div></div>
+        </form><p class="hint">The agreed total is stored against the student and will not change if the public fee plan changes.</p><p id="fee-account-message" class="message" role="status"></p></div>
+        <div class="table-card"><div class="table-heading"><h3>Student fee accounts</h3><p class="muted">Outstanding balances are calculated from the agreed fee, recorded payments and adjustments.</p><p id="fee-overdue-summary" class="fee-overdue-summary" role="status"></p></div><div class="table-scroll"><table><thead><tr><th>Student</th><th>Description</th><th>Agreed fee</th><th>Paid</th><th>Outstanding</th><th>Due date</th><th>Status</th><th>Actions</th></tr></thead><tbody id="fee-account-list"><tr><td colspan="8">Loading…</td></tr></tbody></table></div></div>
         <div class="table-card"><div class="table-heading"><h3>Money-back refund requests</h3><p class="muted">Students can request a full refund of all recorded payments, even after their first five classes. No deduction is applied. Admin records the actual transfer manually.</p></div><div class="table-scroll"><table><thead><tr><th>Requested</th><th>Student</th><th>Fee account</th><th>Full refund</th><th>Reason</th><th>Status</th><th>Action</th></tr></thead><tbody id="refund-request-list"><tr><td colspan="7">Loading refund requests…</td></tr></tbody></table></div></div>
-        <p id="refund-request-message" class="message"></p>
-        <p id="fee-management-message" class="message"></p>
+        <p id="refund-request-message" class="message" role="status"></p>
+        <p id="fee-management-message" class="message" role="status"></p>
       </section>
       <section id="enquiries-page" class="hidden">
         <div class="section-heading page-title"><div><h2>Website enquiries</h2><p class="muted">Manage demo-class requests received from dhyanshedu.com, assign follow-up owners and keep a history.</p></div><button id="refresh-enquiries" class="btn btn-primary" type="button">Refresh</button></div>
         <div class="form-card"><div class="form-grid"><div><label for="enquiry-status-filter">Filter by status</label><select id="enquiry-status-filter"><option value="">All statuses</option><option value="new">New</option><option value="contacted">Contacted</option><option value="demo_scheduled">Demo scheduled</option><option value="enrolled">Enrolled</option><option value="closed">Closed</option></select></div><div><label for="enquiry-source-filter">Filter by source</label><select id="enquiry-source-filter"><option value="">All sources</option><option value="uae_website">UAE Website</option><option value="public_website">Main Website</option></select></div></div></div>
-        <div class="table-card"><div class="table-heading"><h3>Enquiry follow-up</h3><p class="muted">Update status, owner, next follow-up and internal notes. Every change is recorded.</p></div><div class="table-scroll"><table><thead><tr><th>Received</th><th>Source</th><th>Student / Parent</th><th>Contact</th><th>Class / Board</th><th>Programme / Format / Fee</th><th>Status</th><th>Owner</th><th>Follow-up</th><th>Notes</th><th>Save</th><th>History</th></tr></thead><tbody id="enquiries-list"><tr><td colspan="12">Loading enquiries…</td></tr></tbody></table></div></div>
+        <div class="table-card"><div class="table-heading"><h3>Enquiry follow-up</h3><p class="muted">Update status, owner, next follow-up and internal notes. Every change is recorded.</p></div><div class="table-scroll"><table><thead><tr><th>Received</th><th>Source</th><th>Student / Parent</th><th>Contact</th><th>Class / Board</th><th>Programme / Format / Fee</th><th>Status</th><th>Owner</th><th>Follow-up</th><th>Notes</th><th>Save</th><th>History / actions</th></tr></thead><tbody id="enquiries-list"><tr><td colspan="12">Loading enquiries…</td></tr></tbody></table></div></div>
         <div id="enquiry-history-panel" class="table-card hidden"><div class="table-heading"><h3 id="enquiry-history-title">Enquiry history</h3></div><div id="enquiry-history-list"></div></div>
-        <p id="enquiries-message" class="message"></p>
+        <p id="enquiries-message" class="message" role="status"></p>
       </section>
       <section id="exam-monitoring-page" class="hidden">
         <div class="section-heading page-title"><div><h2>Exam monitoring</h2><p class="muted">Monitor examinations, student attempts, pending evaluations and published results across all batches.</p></div><button id="refresh-exam-monitoring" class="btn btn-primary" type="button">Refresh</button></div>
@@ -307,7 +311,7 @@
         <div class="table-card"><div class="table-heading"><h3>Examination performance</h3><p class="muted">Counts are based on current D1 exam, batch enrolment, attempt and published result records.</p></div>
           <div class="table-scroll"><table><thead><tr><th>Exam</th><th>Teacher</th><th>Batch / Class</th><th>Status</th><th>Enrolled</th><th>Attempts</th><th>In progress</th><th>Pending evaluation</th><th>Evaluated</th><th>Published results</th><th>Average %</th></tr></thead><tbody id="exam-monitoring-list"><tr><td colspan="11">Loading…</td></tr></tbody></table></div>
         </div>
-        <p id="exam-monitoring-message" class="message"></p>
+        <p id="exam-monitoring-message" class="message" role="status"></p>
       </section>
 
       <section id="live-classes-page" class="hidden">
@@ -323,7 +327,7 @@
             <div><label for="live-end">End date and time</label><input id="live-end" type="datetime-local" required></div>
             <div class="full"><label for="live-description">Description (optional)</label><textarea id="live-description" rows="2" maxlength="2000"></textarea></div>
             <div><button id="save-live-class" class="btn btn-primary" type="submit">Schedule class</button></div>
-          </form><p id="live-class-message" class="message"></p>
+          </form><p id="live-class-message" class="message" role="status"></p>
           <p class="hint">The teacher must already be assigned to the selected batch. Overlapping classes are blocked for both the teacher and the batch. Students enrolled in that batch will see the meeting link in their workspace.</p>
         </div>
         <div class="table-card"><div class="table-heading"><h3>Scheduled and completed classes</h3><p class="muted">Attendance is marked by the assigned teacher; Admin can review the roster.</p></div>
@@ -349,17 +353,17 @@
         </div>
         <div class="table-card system-usage-card"><div class="table-heading"><h3>Free-plan quota reference</h3><p class="muted">Plan ceilings only. Live usage percentages are not available through the portal connection yet.</p></div>
           <div class="table-scroll"><table><thead><tr><th>Service</th><th>Free-plan allowance</th><th>Live usage</th><th>Where to verify</th></tr></thead><tbody>
-            <tr><td><b>Workers</b></td><td>100,000 requests/day; 10 ms CPU/request</td><td>Provider dashboard</td><td><a href="https://dash.cloudflare.com/ef201eb4b3c45aa3b998805c2571e83b/workers-and-pages" target="_blank" rel="noopener">Cloudflare Workers</a></td></tr>
-            <tr><td><b>D1</b></td><td>5 million rows read/day; 100,000 rows written/day; 5 GB storage</td><td>Provider dashboard</td><td><a href="https://dash.cloudflare.com/ef201eb4b3c45aa3b998805c2571e83b/workers/d1" target="_blank" rel="noopener">Cloudflare D1</a></td></tr>
-            <tr><td><b>R2</b></td><td>10 GB-month storage; 1 million Class A; 10 million Class B operations/month</td><td>Provider dashboard</td><td><a href="https://dash.cloudflare.com/ef201eb4b3c45aa3b998805c2571e83b/r2/overview" target="_blank" rel="noopener">Cloudflare R2</a></td></tr>
-            <tr><td><b>Supabase Auth</b></td><td>50,000 monthly active users</td><td>Provider dashboard</td><td><a href="https://supabase.com/dashboard/project/vxifxiuitprdafvgpojh" target="_blank" rel="noopener">Supabase project usage</a></td></tr>
+            <tr><td><b>Workers</b></td><td>100,000 requests/day; 10 ms CPU/request</td><td>Provider dashboard</td><td><span data-provider-link="cloudflare">Cloudflare Workers</span></td></tr>
+            <tr><td><b>D1</b></td><td>5 million rows read/day; 100,000 rows written/day; 5 GB storage</td><td>Provider dashboard</td><td><span data-provider-link="cloudflare">Cloudflare D1</span></td></tr>
+            <tr><td><b>R2</b></td><td>10 GB-month storage; 1 million Class A; 10 million Class B operations/month</td><td>Provider dashboard</td><td><span data-provider-link="cloudflare">Cloudflare R2</span></td></tr>
+            <tr><td><b>Supabase Auth</b></td><td>50,000 monthly active users</td><td>Provider dashboard</td><td><span data-provider-link="supabase">Supabase project usage</span></td></tr>
           </tbody></table></div>
         </div>
         <p class="hint">Usage limits can change. This reference is not a live meter. Use the provider dashboards for authoritative quota consumption and billing details. D1 free-tier daily row limits can stop queries until the UTC daily reset if exceeded.</p>
         <p id="system-health-message" class="message" role="status"></p>
       </section>
-      <p id="dashboard-message" class="message"></p>
-      <footer class="page-footer">DhyanshEdu · Dhyan Today. Math Better Tomorrow.</footer>
+      <p id="dashboard-message" class="message" role="status"></p>
+      <footer class="page-footer"><span>DhyanshEdu · Dhyan Today. Math Better Tomorrow.</span><nav class="portal-links" aria-label="DhyanshEdu links"><a href="https://dhyanshedu.com/">DhyanshEdu website</a><a href="https://mathwrite.dhyanshedu.com/">AI Math Solver</a><a href="https://dhyanshedu.com/privacy.html">Privacy Policy</a><a href="https://dhyanshedu.com/terms.html">Terms of Service</a></nav></footer>
     </div>
   </section>
 </section>
@@ -367,14 +371,14 @@
 
 <dialog id="teacher-dialog" class="dialog">
   <form id="teacher-form">
-    <div class="dialog-heading"><div><p class="eyebrow">TEACHER ACCOUNT</p><h2>Invite a teacher</h2></div><button type="button" id="close-teacher-dialog" class="dialog-close">×</button></div>
+    <div class="dialog-heading"><div><p class="eyebrow">TEACHER ACCOUNT</p><h2>Invite a teacher</h2></div><button type="button" id="close-teacher-dialog" class="dialog-close" aria-label="Close dialog">×</button></div>
     <p class="muted">An invitation email will be sent. Access remains pending until you approve it.</p>
     <label for="teacher-full-name">Full name</label><input id="teacher-full-name" maxlength="120" required placeholder="Teacher full name">
     <label for="teacher-email">Email address</label><input id="teacher-email" type="email" required placeholder="teacher@example.com">
-    <p id="teacher-form-message" class="message"></p>
+    <p id="teacher-form-message" class="message" role="status"></p>
     <button id="save-teacher-button" class="btn btn-primary full" type="submit">Send invitation</button>
   </form>
 </dialog>
-<script type="module" src="./app.js?v=20261122-proxyfix1"></script>
+<script type="module" src="./app.js?v=20261225-ux1"></script>
 </body>
 </html>
