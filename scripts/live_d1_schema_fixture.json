@@ -17,7 +17,7 @@
   },
   {
     "name": "audit_logs",
-    "sql": "CREATE TABLE audit_logs (   id TEXT PRIMARY KEY,   actor_id TEXT REFERENCES users(id),   action TEXT NOT NULL,   entity_type TEXT NOT NULL,   entity_id TEXT,   details TEXT,   created_at TEXT NOT NULL DEFAULT (datetime('now')) )"
+    "sql": "CREATE TABLE audit_logs (   id TEXT PRIMARY KEY,   actor_id TEXT REFERENCES users(id),   action TEXT NOT NULL,   entity_type TEXT NOT NULL,   entity_id TEXT,   details TEXT,   created_at TEXT NOT NULL DEFAULT (datetime('now')) , actor_user_id TEXT, details_json TEXT)"
   },
   {
     "name": "batch_students",
@@ -45,11 +45,15 @@
   },
   {
     "name": "enquiries",
-    "sql": "CREATE TABLE enquiries (id TEXT PRIMARY KEY, student_name TEXT NOT NULL, parent_name TEXT, phone TEXT NOT NULL, email TEXT NOT NULL, student_class TEXT NOT NULL, board TEXT, source TEXT NOT NULL DEFAULT 'public_website', status TEXT NOT NULL DEFAULT 'new' CHECK (status IN ('new','contacted','demo_scheduled','enrolled','closed')), assigned_to TEXT REFERENCES users(id), follow_up_at TEXT, admin_notes TEXT, created_at TEXT NOT NULL DEFAULT (datetime('now')), updated_at TEXT NOT NULL DEFAULT (datetime('now')))"
+    "sql": "CREATE TABLE enquiries (id TEXT PRIMARY KEY, student_name TEXT NOT NULL, parent_name TEXT, phone TEXT NOT NULL, email TEXT NOT NULL, student_class TEXT NOT NULL, board TEXT, source TEXT NOT NULL DEFAULT 'public_website', status TEXT NOT NULL DEFAULT 'new' CHECK (status IN ('new','contacted','demo_scheduled','enrolled','closed')), assigned_to TEXT REFERENCES users(id), follow_up_at TEXT, admin_notes TEXT, created_at TEXT NOT NULL DEFAULT (datetime('now')), updated_at TEXT NOT NULL DEFAULT (datetime('now')), course_interest TEXT)"
   },
   {
     "name": "enquiry_history",
     "sql": "CREATE TABLE enquiry_history (id TEXT PRIMARY KEY, enquiry_id TEXT NOT NULL REFERENCES enquiries(id), actor_id TEXT REFERENCES users(id), action TEXT NOT NULL, old_value TEXT, new_value TEXT, notes TEXT, created_at TEXT NOT NULL DEFAULT (datetime('now')))"
+  },
+  {
+    "name": "exam_attachments",
+    "sql": "CREATE TABLE exam_attachments (id TEXT PRIMARY KEY, exam_id TEXT NOT NULL REFERENCES exams(id), uploaded_by TEXT NOT NULL REFERENCES users(id), r2_object_key TEXT NOT NULL, file_name TEXT NOT NULL, mime_type TEXT NOT NULL, file_size_bytes INTEGER NOT NULL CHECK (file_size_bytes > 0 AND file_size_bytes <= 12582912), created_at TEXT NOT NULL DEFAULT (datetime('now')))"
   },
   {
     "name": "exam_attempts",
@@ -68,16 +72,24 @@
     "sql": "CREATE TABLE exams (   id TEXT PRIMARY KEY,   title TEXT NOT NULL,   description TEXT,   class_id TEXT REFERENCES classes(id),   subject_id TEXT REFERENCES subjects(id),   batch_id TEXT REFERENCES batches(id),   created_by TEXT NOT NULL REFERENCES users(id),   duration_minutes INTEGER NOT NULL,   total_marks REAL NOT NULL DEFAULT 0,   pass_marks REAL,   starts_at TEXT,   ends_at TEXT,   shuffle_questions INTEGER NOT NULL DEFAULT 0 CHECK (shuffle_questions IN (0,1)),   show_results_immediately INTEGER NOT NULL DEFAULT 0 CHECK (show_results_immediately IN (0,1)),   status TEXT NOT NULL DEFAULT 'draft' CHECK (status IN ('draft','scheduled','published','closed','archived')),   created_at TEXT NOT NULL DEFAULT (datetime('now')),   updated_at TEXT NOT NULL DEFAULT (datetime('now')) )"
   },
   {
+    "name": "fee_adjustments",
+    "sql": "CREATE TABLE fee_adjustments (\n  id TEXT PRIMARY KEY,\n  fee_account_id TEXT NOT NULL REFERENCES student_fee_accounts(id),\n  adjustment_type TEXT NOT NULL CHECK (adjustment_type IN ('credit','debit','refund','waiver')),\n  amount_paise INTEGER NOT NULL CHECK (amount_paise > 0),\n  reason TEXT NOT NULL,\n  reference TEXT,\n  created_by TEXT REFERENCES users(id),\n  created_at TEXT NOT NULL DEFAULT (datetime('now'))\n)"
+  },
+  {
+    "name": "fee_installments",
+    "sql": "CREATE TABLE fee_installments (\n  id TEXT PRIMARY KEY,\n  fee_account_id TEXT NOT NULL REFERENCES student_fee_accounts(id),\n  installment_number INTEGER NOT NULL CHECK (installment_number > 0),\n  description TEXT,\n  amount_paise INTEGER NOT NULL CHECK (amount_paise > 0),\n  due_date TEXT NOT NULL,\n  status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending','paid','overdue','cancelled')),\n  created_at TEXT NOT NULL DEFAULT (datetime('now')),\n  UNIQUE(fee_account_id, installment_number)\n)"
+  },
+  {
     "name": "fee_plans",
-    "sql": "CREATE TABLE fee_plans (   id TEXT PRIMARY KEY,   plan_name TEXT NOT NULL,   description TEXT,   amount_paise INTEGER NOT NULL,   billing_period TEXT,   status TEXT NOT NULL DEFAULT 'active',   created_at TEXT NOT NULL DEFAULT (datetime('now')) )"
+    "sql": "CREATE TABLE fee_plans (   id TEXT PRIMARY KEY,   plan_name TEXT NOT NULL,   description TEXT,   amount_paise INTEGER NOT NULL,   billing_period TEXT,   status TEXT NOT NULL DEFAULT 'active',   created_at TEXT NOT NULL DEFAULT (datetime('now')) , pricing_scope TEXT NOT NULL DEFAULT 'general'\n  CHECK (pricing_scope IN ('general','curriculum','class','subject','batch')), batch_type TEXT\n  CHECK (batch_type IS NULL OR batch_type IN ('group','one_to_one')), curriculum_id TEXT, class_id TEXT REFERENCES classes(id), subject_id TEXT REFERENCES subjects(id), batch_id TEXT REFERENCES batches(id), effective_from TEXT, effective_to TEXT, public_status TEXT NOT NULL DEFAULT 'draft'\n  CHECK (public_status IN ('draft','published','archived')), inclusions TEXT, terms TEXT, discount_type TEXT\n  CHECK (discount_type IS NULL OR discount_type IN ('fixed','percentage')), discount_value REAL, is_active INTEGER NOT NULL DEFAULT 1, name TEXT, billing_frequency TEXT, country_code TEXT NOT NULL DEFAULT 'IN'\n  CHECK (country_code IN ('IN','AE','GB','AU','US','OTHER')), currency_code TEXT NOT NULL DEFAULT 'INR'\n  CHECK (length(currency_code)=3), amount_minor_units INTEGER, class_count INTEGER NOT NULL DEFAULT 1\n  CHECK (class_count > 0), class_duration_minutes INTEGER NOT NULL DEFAULT 60\n  CHECK (class_duration_minutes BETWEEN 15 AND 240), one_to_one_premium_percent REAL NOT NULL DEFAULT 30\n  CHECK (one_to_one_premium_percent BETWEEN 0 AND 200), programme_code TEXT)"
   },
   {
     "name": "fee_receipts",
-    "sql": "CREATE TABLE fee_receipts (   id TEXT PRIMARY KEY,   fee_transaction_id TEXT NOT NULL REFERENCES fee_transactions(id),   receipt_number TEXT NOT NULL UNIQUE,   receipt_file_key TEXT,   created_at TEXT NOT NULL DEFAULT (datetime('now')) )"
+    "sql": "CREATE TABLE fee_receipts (   id TEXT PRIMARY KEY,   fee_transaction_id TEXT NOT NULL REFERENCES fee_transactions(id),   receipt_number TEXT NOT NULL UNIQUE,   receipt_file_key TEXT,   created_at TEXT NOT NULL DEFAULT (datetime('now')) , transaction_id TEXT, issued_at TEXT)"
   },
   {
     "name": "fee_transactions",
-    "sql": "CREATE TABLE fee_transactions (   id TEXT PRIMARY KEY,   fee_account_id TEXT NOT NULL REFERENCES student_fee_accounts(id),   amount_paise INTEGER NOT NULL,   payment_method TEXT,   transaction_reference TEXT,   payment_status TEXT NOT NULL DEFAULT 'pending',   created_at TEXT NOT NULL DEFAULT (datetime('now')) )"
+    "sql": "CREATE TABLE fee_transactions (   id TEXT PRIMARY KEY,   fee_account_id TEXT NOT NULL REFERENCES student_fee_accounts(id),   amount_paise INTEGER NOT NULL,   payment_method TEXT,   transaction_reference TEXT,   payment_status TEXT NOT NULL DEFAULT 'pending',   created_at TEXT NOT NULL DEFAULT (datetime('now')) , student_id TEXT, status TEXT NOT NULL DEFAULT 'pending', recorded_by TEXT, notes TEXT, received_at TEXT)"
   },
   {
     "name": "file_assets",
@@ -104,16 +116,32 @@
     "sql": "CREATE TABLE questions (   id TEXT PRIMARY KEY,   subject_id TEXT REFERENCES subjects(id),   class_id TEXT REFERENCES classes(id),   teacher_id TEXT REFERENCES users(id),   topic TEXT,   difficulty TEXT NOT NULL DEFAULT 'medium' CHECK (difficulty IN ('easy','medium','hard')),   question_type TEXT NOT NULL CHECK (question_type IN ('mcq','multiple_select','numerical','short_answer','long_answer')),   question_text TEXT NOT NULL,   explanation TEXT,   default_marks REAL NOT NULL DEFAULT 1,   status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active','archived')),   created_at TEXT NOT NULL DEFAULT (datetime('now')),   updated_at TEXT NOT NULL DEFAULT (datetime('now')) )"
   },
   {
+    "name": "refund_requests",
+    "sql": "CREATE TABLE refund_requests (\n  id TEXT PRIMARY KEY,\n  fee_account_id TEXT NOT NULL REFERENCES student_fee_accounts(id),\n  student_id TEXT NOT NULL REFERENCES users(id),\n  requested_amount_paise INTEGER NOT NULL CHECK(requested_amount_paise > 0),\n  reason TEXT NOT NULL,\n  status TEXT NOT NULL DEFAULT 'pending' CHECK(status IN ('pending','approved','rejected','refunded')),\n  admin_notes TEXT,\n  requested_at TEXT NOT NULL DEFAULT (datetime('now')),\n  reviewed_by TEXT REFERENCES users(id),\n  reviewed_at TEXT,\n  refunded_at TEXT,\n  refund_method TEXT,\n  refund_reference TEXT\n )"
+  },
+  {
     "name": "results",
     "sql": "CREATE TABLE results (   id TEXT PRIMARY KEY,   attempt_id TEXT NOT NULL UNIQUE REFERENCES exam_attempts(id),   student_id TEXT NOT NULL REFERENCES users(id),   exam_id TEXT NOT NULL REFERENCES exams(id),   total_marks REAL NOT NULL,   marks_obtained REAL NOT NULL,   percentage REAL NOT NULL,   evaluated_by TEXT REFERENCES users(id),   published_at TEXT,   created_at TEXT NOT NULL DEFAULT (datetime('now')) )"
   },
   {
     "name": "student_answers",
-    "sql": "CREATE TABLE student_answers (   id TEXT PRIMARY KEY,   attempt_id TEXT NOT NULL REFERENCES exam_attempts(id),   exam_question_id TEXT NOT NULL REFERENCES exam_questions(id),   answer_text TEXT,   selected_option_ids TEXT,   is_correct INTEGER,   marks_awarded REAL,   answered_at TEXT,   UNIQUE(attempt_id, exam_question_id) )"
+    "sql": "CREATE TABLE student_answers (   id TEXT PRIMARY KEY,   attempt_id TEXT NOT NULL REFERENCES exam_attempts(id),   exam_question_id TEXT NOT NULL REFERENCES exam_questions(id),   answer_text TEXT,   selected_option_ids TEXT,   is_correct INTEGER,   marks_awarded REAL,   answered_at TEXT, teacher_feedback TEXT,   UNIQUE(attempt_id, exam_question_id) )"
+  },
+  {
+    "name": "student_badge_definitions",
+    "sql": "CREATE TABLE student_badge_definitions (\n  badge_code TEXT PRIMARY KEY,\n  badge_name TEXT NOT NULL,\n  description TEXT NOT NULL,\n  threshold_percent INTEGER NOT NULL UNIQUE CHECK (threshold_percent IN (25,50,75,100)),\n  badge_emoji TEXT NOT NULL,\n  sort_order INTEGER NOT NULL\n)"
+  },
+  {
+    "name": "student_badges",
+    "sql": "CREATE TABLE student_badges (\n  id TEXT PRIMARY KEY,\n  student_id TEXT NOT NULL REFERENCES users(id),\n  batch_id TEXT NOT NULL REFERENCES batches(id),\n  subject_id INTEGER NOT NULL REFERENCES subjects(id),\n  badge_code TEXT NOT NULL REFERENCES student_badge_definitions(badge_code),\n  earned_percent INTEGER NOT NULL,\n  earned_at TEXT NOT NULL DEFAULT (datetime('now')),\n  UNIQUE(student_id,batch_id,subject_id,badge_code)\n)"
+  },
+  {
+    "name": "student_class_entitlements",
+    "sql": "CREATE TABLE student_class_entitlements (\n  id TEXT PRIMARY KEY,\n  student_id TEXT NOT NULL REFERENCES users(id),\n  batch_id TEXT NOT NULL REFERENCES batches(id),\n  subject_id INTEGER NOT NULL REFERENCES subjects(id),\n  total_classes INTEGER NOT NULL CHECK (total_classes > 0),\n  status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active','inactive')),\n  created_by TEXT NOT NULL REFERENCES users(id),\n  created_at TEXT NOT NULL DEFAULT (datetime('now')),\n  updated_at TEXT NOT NULL DEFAULT (datetime('now')),\n  UNIQUE(student_id,batch_id,subject_id)\n)"
   },
   {
     "name": "student_fee_accounts",
-    "sql": "CREATE TABLE student_fee_accounts (   id TEXT PRIMARY KEY,   student_id TEXT NOT NULL REFERENCES users(id),   fee_plan_id TEXT REFERENCES fee_plans(id),   total_amount_paise INTEGER NOT NULL,   paid_amount_paise INTEGER NOT NULL DEFAULT 0,   due_date TEXT,   status TEXT NOT NULL DEFAULT 'pending',   created_at TEXT NOT NULL DEFAULT (datetime('now')) )"
+    "sql": "CREATE TABLE student_fee_accounts (   id TEXT PRIMARY KEY,   student_id TEXT NOT NULL REFERENCES users(id),   fee_plan_id TEXT REFERENCES fee_plans(id),   total_amount_paise INTEGER NOT NULL,   paid_amount_paise INTEGER NOT NULL DEFAULT 0,   due_date TEXT,   status TEXT NOT NULL DEFAULT 'pending',   created_at TEXT NOT NULL DEFAULT (datetime('now')) , original_amount_paise INTEGER\n  CHECK (original_amount_paise IS NULL OR original_amount_paise >= 0), discount_paise INTEGER NOT NULL DEFAULT 0\n  CHECK (discount_paise >= 0), scholarship_paise INTEGER NOT NULL DEFAULT 0\n  CHECK (scholarship_paise >= 0), agreed_on TEXT, notes TEXT, description TEXT, amount_due_paise INTEGER, created_by TEXT)"
   },
   {
     "name": "student_profiles",
@@ -136,35 +164,19 @@
     "sql": "CREATE TABLE teacher_assignments (     id INTEGER PRIMARY KEY AUTOINCREMENT,     teacher_id TEXT NOT NULL,     class_id INTEGER NOT NULL,     subject_id INTEGER NOT NULL,     created_at TEXT DEFAULT CURRENT_TIMESTAMP,     FOREIGN KEY (teacher_id) REFERENCES users(id),     FOREIGN KEY (class_id) REFERENCES classes(id),     FOREIGN KEY (subject_id) REFERENCES subjects(id),     UNIQUE (teacher_id, class_id, subject_id) )"
   },
   {
+    "name": "teacher_coverage_assignments",
+    "sql": "CREATE TABLE teacher_coverage_assignments (\n  id TEXT PRIMARY KEY,\n  leave_id TEXT NOT NULL REFERENCES teacher_leaves(id),\n  scope_type TEXT NOT NULL CHECK (scope_type IN ('batch','class_subject')),\n  batch_id TEXT REFERENCES batches(id),\n  class_id INTEGER REFERENCES classes(id),\n  subject_id INTEGER REFERENCES subjects(id),\n  primary_teacher_id TEXT NOT NULL REFERENCES users(id),\n  substitute_teacher_id TEXT NOT NULL REFERENCES users(id),\n  effective_from TEXT NOT NULL,\n  effective_to TEXT NOT NULL,\n  reason TEXT,\n  status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active','cancelled','completed')),\n  created_by TEXT NOT NULL REFERENCES users(id),\n  created_at TEXT NOT NULL DEFAULT (datetime('now')),\n  CHECK (effective_to >= effective_from),\n  CHECK (\n    (scope_type='batch' AND batch_id IS NOT NULL AND class_id IS NULL AND subject_id IS NULL)\n    OR\n    (scope_type='class_subject' AND batch_id IS NULL AND class_id IS NOT NULL AND subject_id IS NOT NULL)\n  ),\n  CHECK (primary_teacher_id <> substitute_teacher_id)\n)"
+  },
+  {
+    "name": "teacher_leaves",
+    "sql": "CREATE TABLE teacher_leaves (\n  id TEXT PRIMARY KEY,\n  teacher_id TEXT NOT NULL REFERENCES users(id),\n  leave_type TEXT NOT NULL DEFAULT 'personal' CHECK (leave_type IN ('sick','personal','emergency','other')),\n  start_date TEXT NOT NULL,\n  end_date TEXT NOT NULL,\n  reason TEXT NOT NULL,\n  status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending','approved','rejected','cancelled')),\n  reviewed_by TEXT REFERENCES users(id),\n  reviewed_at TEXT,\n  review_note TEXT,\n  created_at TEXT NOT NULL DEFAULT (datetime('now')),\n  updated_at TEXT NOT NULL DEFAULT (datetime('now')),\n  CHECK (end_date >= start_date)\n)"
+  },
+  {
     "name": "users",
     "sql": "CREATE TABLE users (     id TEXT PRIMARY KEY,     full_name TEXT NOT NULL,     role TEXT NOT NULL CHECK (role IN ('admin', 'teacher', 'student')),     status TEXT NOT NULL DEFAULT 'pending',     created_at TEXT DEFAULT CURRENT_TIMESTAMP , email TEXT, deleted_at TEXT, deleted_by TEXT, phone TEXT, profile_photo_key TEXT)"
   },
   {
-    "name": "exam_attachments",
-    "sql": "CREATE TABLE exam_attachments (id TEXT PRIMARY KEY, exam_id TEXT NOT NULL REFERENCES exams(id), uploaded_by TEXT NOT NULL REFERENCES users(id), r2_object_key TEXT NOT NULL, file_name TEXT NOT NULL, mime_type TEXT NOT NULL, file_size_bytes INTEGER NOT NULL CHECK (file_size_bytes > 0 AND file_size_bytes <= 12582912), created_at TEXT NOT NULL DEFAULT (datetime('now')))"
-  },
-  {
-    "name": "teacher_leaves",
-    "sql": "CREATE TABLE teacher_leaves (id TEXT PRIMARY KEY, teacher_id TEXT NOT NULL REFERENCES users(id), leave_type TEXT NOT NULL DEFAULT 'personal' CHECK (leave_type IN ('sick','personal','emergency','other')), start_date TEXT NOT NULL, end_date TEXT NOT NULL, reason TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending','approved','rejected','cancelled')), reviewed_by TEXT REFERENCES users(id), reviewed_at TEXT, review_note TEXT, created_at TEXT NOT NULL DEFAULT (datetime('now')), updated_at TEXT NOT NULL DEFAULT (datetime('now')), CHECK (end_date >= start_date))"
-  },
-  {
-    "name": "teacher_coverage_assignments",
-    "sql": "CREATE TABLE teacher_coverage_assignments (id TEXT PRIMARY KEY, leave_id TEXT NOT NULL REFERENCES teacher_leaves(id), scope_type TEXT NOT NULL CHECK (scope_type IN ('batch','class_subject')), batch_id TEXT REFERENCES batches(id), class_id INTEGER REFERENCES classes(id), subject_id INTEGER REFERENCES subjects(id), primary_teacher_id TEXT NOT NULL REFERENCES users(id), substitute_teacher_id TEXT NOT NULL REFERENCES users(id), effective_from TEXT NOT NULL, effective_to TEXT NOT NULL, reason TEXT, status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active','cancelled','completed')), created_by TEXT NOT NULL REFERENCES users(id), created_at TEXT NOT NULL DEFAULT (datetime('now')), CHECK (effective_to >= effective_from), CHECK ((scope_type='batch' AND batch_id IS NOT NULL AND class_id IS NULL AND subject_id IS NULL) OR (scope_type='class_subject' AND batch_id IS NULL AND class_id IS NOT NULL AND subject_id IS NOT NULL)), CHECK (primary_teacher_id <> substitute_teacher_id))"
-  },
-  {
-    "name": "student_class_entitlements",
-    "sql": "CREATE TABLE student_class_entitlements (id TEXT PRIMARY KEY, student_id TEXT NOT NULL REFERENCES users(id), batch_id TEXT NOT NULL REFERENCES batches(id), subject_id INTEGER NOT NULL REFERENCES subjects(id), total_classes INTEGER NOT NULL CHECK (total_classes > 0), status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active','inactive')), created_by TEXT NOT NULL REFERENCES users(id), created_at TEXT NOT NULL DEFAULT (datetime('now')), updated_at TEXT NOT NULL DEFAULT (datetime('now')), UNIQUE(student_id,batch_id,subject_id))"
-  },
-  {
-    "name": "student_badge_definitions",
-    "sql": "CREATE TABLE student_badge_definitions (badge_code TEXT PRIMARY KEY, badge_name TEXT NOT NULL, description TEXT NOT NULL, threshold_percent INTEGER NOT NULL UNIQUE CHECK (threshold_percent IN (25,50,75,100)), badge_emoji TEXT NOT NULL, sort_order INTEGER NOT NULL)"
-  },
-  {
-    "name": "student_badges",
-    "sql": "CREATE TABLE student_badges (id TEXT PRIMARY KEY, student_id TEXT NOT NULL REFERENCES users(id), batch_id TEXT NOT NULL REFERENCES batches(id), subject_id INTEGER NOT NULL REFERENCES subjects(id), badge_code TEXT NOT NULL REFERENCES student_badge_definitions(badge_code), earned_percent INTEGER NOT NULL, earned_at TEXT NOT NULL DEFAULT (datetime('now')), UNIQUE(student_id,batch_id,subject_id,badge_code))"
-  },
-  {
     "name": "student_class_progress",
-    "sql": "CREATE VIEW student_class_progress AS SELECT e.student_id,e.batch_id,e.subject_id,e.total_classes,COUNT(DISTINCT CASE WHEN lc.status='completed' AND lca.attendance_status IN ('present','late') THEN lc.id END) completed_classes,MIN(100,CAST(COUNT(DISTINCT CASE WHEN lc.status='completed' AND lca.attendance_status IN ('present','late') THEN lc.id END)*100.0/e.total_classes AS INTEGER)) completion_percent FROM student_class_entitlements e LEFT JOIN live_classes lc ON lc.batch_id=e.batch_id AND (lc.subject_id=e.subject_id OR lc.subject_id IS NULL) AND lc.status='completed' LEFT JOIN live_class_attendance lca ON lca.live_class_id=lc.id AND lca.student_id=e.student_id WHERE e.status='active' GROUP BY e.student_id,e.batch_id,e.subject_id,e.total_classes"
+    "sql": "CREATE VIEW student_class_progress AS\nSELECT\n  e.student_id,\n  e.batch_id,\n  e.subject_id,\n  e.total_classes,\n  COUNT(DISTINCT CASE\n    WHEN lc.status='completed' AND lca.attendance_status IN ('present','late')\n    THEN lc.id END) AS completed_classes,\n  MIN(100, CAST(\n    COUNT(DISTINCT CASE\n      WHEN lc.status='completed' AND lca.attendance_status IN ('present','late')\n      THEN lc.id END) * 100.0 / e.total_classes AS INTEGER\n  )) AS completion_percent\nFROM student_class_entitlements e\nLEFT JOIN live_classes lc\n  ON lc.batch_id=e.batch_id\n AND (lc.subject_id=e.subject_id OR lc.subject_id IS NULL)\n AND lc.status='completed'\nLEFT JOIN live_class_attendance lca\n  ON lca.live_class_id=lc.id\n AND lca.student_id=e.student_id\nWHERE e.status='active'\nGROUP BY e.student_id,e.batch_id,e.subject_id,e.total_classes"
   }
 ]
